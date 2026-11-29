@@ -671,6 +671,58 @@ def eval_run(retriever: str, tag: str) -> None:
     run_eval_run_command(retriever=retriever, console=console, tag=tag)
 
 
+@eval_group.command(name="backends")
+@click.option(
+    "--dataset",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="评测集 JSONL 路径（默认：<vault>/.kg/eval/retrieval.jsonl）",
+)
+@click.option(
+    "--out",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="把完整 JSON 报告写入指定文件（默认写到 .kg/eval/backend-compare-<时间>.json）",
+)
+@click.option("--json", "as_json", is_flag=True, help="以 JSON 格式输出到标准输出")
+def eval_backends(dataset: Path | None, out: Path | None, as_json: bool) -> None:
+    """对比 LanceDB 与 SQLite FTS5 + numpy 后端的召回、延迟、磁盘与内存占用。"""
+    from kg.interfaces.cli.commands.eval import run_eval_backends_command
+
+    run_eval_backends_command(
+        dataset=dataset,
+        out=out,
+        as_json=as_json,
+        console=console,
+    )
+
+
+@eval_group.command(name="mcp-rss")
+@click.option(
+    "--query",
+    type=str,
+    default=None,
+    help="可选：额外调用一次 search_knowledge 并测量检索后的 RSS 与耗时",
+)
+@click.option(
+    "--out",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="把完整 JSON 报告写入指定文件（默认写到 .kg/eval/mcp-rss-<时间>.json）",
+)
+@click.option("--json", "as_json", is_flag=True, help="以 JSON 格式输出到标准输出")
+def eval_mcp_rss(query: str | None, out: Path | None, as_json: bool) -> None:
+    """实测真实 `kg mcp serve --profile readonly` 子进程各阶段的 RSS 与握手耗时。"""
+    from kg.interfaces.cli.commands.eval import run_eval_mcp_rss_command
+
+    run_eval_mcp_rss_command(
+        query=query,
+        out=out,
+        as_json=as_json,
+        console=console,
+    )
+
+
 @cli.group()
 def plane() -> None:
     """本地管控面：采集器写状态库，异常规则开关事故（不调用模型）。"""
