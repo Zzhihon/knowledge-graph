@@ -25,6 +25,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 from kg.plane.ids import parse_id
 
@@ -151,6 +152,42 @@ def connect(path: Path | str) -> sqlite3.Connection:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute("PRAGMA synchronous = NORMAL")
     migrate(conn)
+    return conn
+
+
+def connect_readonly(path: Path | str) -> sqlite3.Connection:
+    """Open an existing store read-only at the SQLite engine level (`mode=ro` + `query_only=ON`).
+
+    Never creates parent directories or the file (raises `FileNotFoundError` if missing), and
+    never sets WAL mode or runs migrations. `":memory:"` returns an empty migrated store locked
+    with `PRAGMA query_only = ON`.
+    """
+    if str(path) == ":memory:":
+        conn = sqlite3.connect(":memory:", isolation_level=None, timeout=5,
+                               check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        migrate(conn)
+        conn.execute("PRAGMA query_only = ON")
+        return conn
+
+    file_path = Path(path)
+    if not file_path.exists():
+        raise FileNotFoundError(f"状态库不存在：{file_path}")
+    uri = f"file:{quote(file_path.resolve().as_posix(), safe='/:')}?mode=ro"
+    conn = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=5,
+                           check_same_thread=False)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only = ON")
+        conn.execute("PRAGMA busy_timeout = 5000")
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version > SCHEMA_VERSION:
+            raise RuntimeError(
+                f"状态库版本 {version} 比代码认识的 {SCHEMA_VERSION} 新，先升级 kg"
+            )
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 
