@@ -3,7 +3,7 @@
 // Above them: the airfare card and the services on other machines (the remote collector).
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { RefreshCw, Search } from 'lucide-react'
-import { servicesApi, type Fare, type RemoteService, type Service, type ServiceGroup, type ServiceIncident, type ServiceLog, type ServicesOverview, type ServiceStatus } from '../api/services'
+import { servicesApi, type BudgetReq, type Fare, type RemoteService, type Service, type ServiceGroup, type ServiceIncident, type ServiceLog, type ServicesOverview, type ServiceStatus } from '../api/services'
 import { Drawer, KV, Problem, Section, btn } from '../components/k/HubBits'
 import { Empty } from './DailyView'
 
@@ -152,25 +152,85 @@ function Trend({ f }: { f: Fare }) {
   )
 }
 
-function FareRow({ f }: { f: Fare }) {
+// 心理价编辑：点数字进入输入框，回车/保存写回远端（每人含税总价，往返=往返总价；0=取消）
+function BudgetEdit({ value, onSave, label }: { value: number | null; onSave: (n: number) => Promise<void>; label: string }) {
+  const [editing, setEditing] = useState(false)
+  const [text, setText] = useState(value ? String(Math.round(value)) : '')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  const save = async () => {
+    const n = Number(text.replace(/[￥¥,\s]/g, '') || '0')
+    if (!Number.isFinite(n) || n < 0) { setErr('要填数字'); return }
+    setBusy(true); setErr('')
+    try { await onSave(n); setEditing(false) } catch (e) { setErr(String((e as Error).message ?? e)) } finally { setBusy(false) }
+  }
+  if (!editing) {
+    return <button onClick={() => { setText(value ? String(Math.round(value)) : ''); setEditing(true) }} className="text-[12.5px] text-k-ink4 underline decoration-dotted underline-offset-2 hover:text-k-accent" aria-label={`改${label}的心理价`}>{value ? `心理价 ${yuan(value)}` : '设心理价'}</button>
+  }
+  return (
+    <span className="inline-flex flex-col items-end gap-1">
+      <span className="inline-flex items-center gap-1">
+        <span className="text-[12.5px] text-k-ink4">￥</span>
+        <input autoFocus inputMode="numeric" value={text} onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter') void save(); if (e.key === 'Escape') setEditing(false) }}
+          className="k-mono w-[76px] rounded border border-k-line bg-k-sunk px-1.5 py-0.5 text-right text-[13px]" aria-label={`${label}心理价`} placeholder="0=不设" />
+        <button disabled={busy} onClick={() => void save()} className={`${btn} !px-2 !py-0.5 !text-[12px]`}>{busy ? '…' : '保存'}</button>
+      </span>
+      {err && <span className="max-w-[220px] text-right text-[12px]" style={{ color: 'var(--k-hot)' }}>{err}</span>}
+    </span>
+  )
+}
+
+function FareRow({ f, onBudget }: { f: Fare; onBudget: (f: Fare, n: number) => Promise<void> }) {
   const hit = f.gap !== null && f.gap <= 0
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5 px-4 py-3 sm:flex-nowrap sm:px-5">
       <span className="min-w-0 flex-1 basis-[220px]">
-        <span className="block truncate text-[14.5px] font-medium text-k-ink">{f.label}</span>
+        <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+          <span className="truncate text-[14.5px] font-medium text-k-ink">{f.label}</span>
+          {f.links.map((l) => (
+            <a key={l.plat} href={l.url} target="_blank" rel="noopener noreferrer" title={`在${l.name}打开这组日期的${f.return ? '往返' : '单程'}列表（按城市查，页面里认准机场）`}
+              className="k-chip shrink-0 !text-[12px] hover:!text-k-accent">去{l.name}</a>
+          ))}
+        </span>
         <span className="k-mono block truncate text-[12.5px] text-k-ink4">
           {f.depart}{f.return ? ` → ${f.return} 往返` : ' 单程'}
           {f.platform && ` · ${f.platform} ${f.flight_no ?? ''}`}{f.fetched_at && ` · ${f.fetched_at.slice(5, 16)}`}
         </span>
       </span>
       <span className="shrink-0"><Trend f={f} /></span>
-      <span className="w-[150px] shrink-0 text-right">
+      <span className="w-[170px] shrink-0 text-right">
         <span className="k-num block text-[19px] font-bold leading-tight text-k-ink">{f.price !== null ? yuan(f.price) : '—'}</span>
-        <span className="block text-[12.5px]" style={{ color: hit ? 'var(--k-ok)' : 'var(--k-ink-4)' }}>
-          {f.budget ? (f.gap === null ? `心理价 ${yuan(f.budget)}` : hit ? `已到心理价（低 ${yuan(-f.gap)}）` : `差 ${yuan(f.gap)} 到 ${yuan(f.budget)}`) : '没设心理价'}
-        </span>
+        {f.budget && f.gap !== null && (
+          <span className="block text-[12.5px]" style={{ color: hit ? 'var(--k-ok)' : 'var(--k-ink-4)' }}>
+            {hit ? `已到心理价（低 ${yuan(-f.gap)}）` : `还差 ${yuan(f.gap)}`}
+          </span>
+        )}
+        <BudgetEdit value={f.budget} label={`${f.label} ${f.depart}`} onSave={(n) => onBudget(f, n)} />
       </span>
     </div>
+  )
+}
+
+// 卡片标题旁的「全部设为」：一次改该服务所有航线
+function BulkBudget({ onApply }: { onApply: (n: number) => Promise<void> }) {
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState('')
+  const apply = async () => {
+    const n = Number(text.replace(/[￥¥,\s]/g, ''))
+    if (!text.trim() || !Number.isFinite(n) || n < 0) { setMsg('要填数字'); return }
+    setBusy(true); setMsg('')
+    try { await onApply(n); setMsg('已保存'); setText('') } catch (e) { setMsg(String((e as Error).message ?? e)) } finally { setBusy(false) }
+  }
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5 text-[12.5px] text-k-ink4">
+      全部心理价设为 ￥
+      <input inputMode="numeric" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void apply() }}
+        className="k-mono w-[72px] rounded border border-k-line bg-k-sunk px-1.5 py-0.5 text-right text-[13px]" aria-label="全部航线心理价" placeholder="1500" />
+      <button disabled={busy} onClick={() => void apply()} className={`${btn} !px-2 !py-0.5 !text-[12px]`}>{busy ? '…' : '应用'}</button>
+      {msg && <span style={{ color: msg === '已保存' ? 'var(--k-ok)' : 'var(--k-hot)' }}>{msg}</span>}
+    </span>
   )
 }
 
@@ -278,6 +338,11 @@ export default function ServicesView() {
   const refresh = useCallback(() => {
     servicesApi.overview().then((d) => { setData(d); setError('') }).catch((e) => setError(String(e.message ?? e)))
   }, [])
+  // 写回远端后接口顺手重采了一次，直接用回执里的最新卡片
+  const setBudget = useCallback(async (req: BudgetReq) => {
+    const r = await servicesApi.setBudget(req)
+    setData((d) => (d ? { ...d, fares: r.fares } : d))
+  }, [])
   useEffect(() => {
     refresh()
     const t = setInterval(refresh, POLL_MS)
@@ -343,9 +408,11 @@ export default function ServicesView() {
       </div>
 
       {data.fares.length > 0 && (
-        <Section title="机票" aside={<>{data.fares.length} 个日期组合 · 每人含税总价，往返为往返总价 · 虚线是心理价</>}>
+        <Section title="机票" aside={<>{data.fares.length} 个日期组合 · 每人含税总价，往返为往返总价 · 虚线是心理价 · 直飞价不高于心理价时推到 Telegram 群</>}>
+          <div className="mb-2 flex justify-end"><BulkBudget onApply={(n) => setBudget({ service: data.fares[0].service, budget: n, all: true })} /></div>
           <div className="k-card divide-y divide-k-line-soft overflow-hidden">
-            {data.fares.map((f) => <FareRow key={`${f.service}|${f.from}|${f.to}|${f.depart}|${f.return ?? ''}`} f={f} />)}
+            {data.fares.map((f) => <FareRow key={`${f.service}|${f.from}|${f.to}|${f.depart}|${f.return ?? ''}`} f={f}
+              onBudget={(x, n) => setBudget({ service: x.service, budget: n, from: x.from, to: x.to, depart: x.depart, return: x.return })} />)}
           </div>
         </Section>
       )}

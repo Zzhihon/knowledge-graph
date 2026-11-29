@@ -268,9 +268,9 @@ def test_routes_bring_only_routes_and_thresholds(vault: Path, remote: Remote) ->
     sig = _by_id(_collect(vault, remote))[RID]
     assert sig.detail["routes"] == [
         {"from": "HKG", "to": "NRT", "from_name": "中国香港", "to_name": "东京成田",
-         "dates": ["2027-03-28"], "ret_dates": ["2027-04-04"], "budget": 3500.0},
+         "dates": ["2027-03-28"], "ret_dates": ["2027-04-04"], "budget": 3500.0, "links": {}},
         {"from": "HKG", "to": "HND", "from_name": "HKG", "to_name": "HND",
-         "dates": ["2027-03-28"], "ret_dates": [], "budget": 0.0}]
+         "dates": ["2027-03-28"], "ret_dates": [], "budget": 0.0, "links": {}}]
     assert "SECRET" not in json.dumps(sig.detail)
 
 
@@ -399,5 +399,67 @@ def test_fares_card_gap_and_hourly_trend(tmp_path: Path, vault: Path, remote: Re
     assert (card["price"], card["flight_no"], card["budget"], card["gap"]) == (
         3150, "CX504", 3000, 150)
     assert [p for _, p in card["trend"]] == [3400, 3150]
+    assert card["links"] == []   # 测试机没有应用代码，拼不出链接就不给
     assert {r["label"] for r in build_remote(conn, {})} == {"local.ticket-monitor",
                                                            "local.tg-tunnel"}
+
+
+def _fake_app_python(remote: Remote) -> Path:
+    """A stand-in for the app's venv Python: `-m core.routes_api ...` echoes the call as the
+    real CLI's JSON answer; anything else (the routes script) runs on the real interpreter."""
+    py = remote.bin / "app-python"
+    py.write_text("#!/bin/sh\n"
+                  'if [ "$1" = "-m" ]; then\n'
+                  '  printf \'%s\\n\' "$PWD $*" > "$HOME/last_call"\n'
+                  '  echo \'noise before json\'\n'
+                  '  echo \'{"ok": true, "changed": 1}\'\n'
+                  "  exit 0\nfi\n"
+                  f'exec {sys.executable} "$@"\n')
+    py.chmod(0o755)
+    return py
+
+
+def test_set_budget_runs_app_cli_in_app_dir(vault: Path, remote: Remote) -> None:
+    from kg.plane.collectors.remote import set_budget
+    py = _fake_app_python(remote)
+    (vault / ".kg" / "plane" / "remote.yaml").write_text(CONFIG.replace(
+        "        fares_db: data/prices.db\n",
+        "        fares_db: data/prices.db\n"
+        f"        routes: {{config: config.yaml, python: {py}}}\n"), encoding="utf-8")
+    ans = set_budget(vault, RID, 1500, fc="HKG", tc="NRT", depart="2027-03-01",
+                     ret="2027-03-08", run=remote.run)
+    assert ans == {"ok": True, "changed": 1}
+    call = (remote.home / "last_call").read_text().split()
+    assert call[0] == str(remote.app)
+    assert call[1:] == ["-m", "core.routes_api", "budget", "--budget", "1500", "--from", "HKG",
+                        "--to", "NRT", "--depart", "2027-03-01", "--return", "2027-03-08"]
+    ans = set_budget(vault, RID, 1400, all_routes=True, run=remote.run)
+    assert (remote.home / "last_call").read_text().split()[-1] == "--all"
+    assert set_budget(vault, "service:remote:air:nope", 1, all_routes=True,
+                      run=remote.run)["ok"] is False
+    assert "routes.python" in set_budget(vault, TUNNEL, 1, all_routes=True,
+                                         run=remote.run)["err"]
+
+
+def test_set_budget_reports_unreachable_host(vault: Path, remote: Remote) -> None:
+    from kg.plane.collectors.remote import set_budget
+    py = _fake_app_python(remote)
+    (vault / ".kg" / "plane" / "remote.yaml").write_text(CONFIG.replace(
+        "        fares_db: data/prices.db\n",
+        f"        routes: {{config: config.yaml, python: {py}}}\n"), encoding="utf-8")
+    remote.up = False
+    ans = set_budget(vault, RID, 1500, all_routes=True, run=remote.run)
+    assert ans["ok"] is False and "连不上 air" in ans["err"]
+
+
+def test_route_links_keep_only_https() -> None:
+    from kg.plane.collectors.remote import parse_routes
+    rows, err = parse_routes(json.dumps([{
+        "from": "HKG", "to": "NRT", "dates": ["2027-03-01"], "ret_dates": ["2027-03-08"],
+        "links": {"2027-03-01|2027-03-08": [
+            {"plat": "ctrip", "name": "携程", "url": "https://flights.ctrip.com/x"},
+            {"plat": "evil", "name": "x", "url": "javascript:alert(1)"}],
+            "bad": "not a list"}}]))
+    assert err is None
+    assert rows[0]["links"] == {"2027-03-01|2027-03-08": [
+        {"plat": "ctrip", "name": "携程", "url": "https://flights.ctrip.com/x"}]}
