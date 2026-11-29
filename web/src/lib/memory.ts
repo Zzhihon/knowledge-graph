@@ -72,10 +72,18 @@ export interface BoundaryMeta {
   allow_l0: boolean
 }
 
+export interface ScopeFacet {
+  scope: string
+  label: string
+  project: string | null
+  count: number
+}
+
 export interface MemoryListResponse {
   items: MemoryItem[]
   counts: MemoryCounts
   boundaries: BoundaryMeta[]
+  scopes?: ScopeFacet[]
   configured: boolean
   db_exists: boolean
   now: number
@@ -116,6 +124,7 @@ export interface MemoryWriteResponse {
 
 export interface MemoryItemsParams {
   boundary?: string
+  scope?: string
   status?: string
   tier?: MemoryTier | ''
   kind?: MemoryKind | ''

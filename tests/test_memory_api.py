@@ -868,3 +868,74 @@ def test_dream_run_apply_latest_skill_proposals_and_one_click_l0_promotion(
     assert svc.get_memory(pinned_l1.id, boundary="personal").tier == "L0"
 
 
+def test_list_items_scope_filter_and_project_facets(env: dict[str, Any]) -> None:
+    client: TestClient = env["client"]
+    svc: MemoryService = env["svc"]
+
+    m_global = svc.add(
+        "全局个人规则：回复优先简洁中文",
+        kind="rule",
+        boundary="personal",
+        scope="boundary:personal",
+        promote_l0=True,
+    )
+    m_alpha1 = svc.add(
+        "Alpha 项目使用 SQLite WAL",
+        kind="fact",
+        boundary="personal",
+        scope="project:alpha-app",
+    )
+    m_alpha2 = svc.add(
+        "Alpha 项目测试走远端构建机",
+        kind="rule",
+        boundary="personal",
+        scope="project:alpha-app",
+    )
+    m_beta = svc.add(
+        "Beta 项目需要开启严格类型检查",
+        kind="fact",
+        boundary="personal",
+        scope="project:beta-app",
+    )
+
+    all_res = client.get(
+        "/api/memory/items",
+        params={"boundary": "personal", "status": "active"},
+        headers=LOCAL_HEADERS,
+    )
+    assert all_res.status_code == 200
+    body = all_res.json()
+    assert len(body["items"]) == 4
+    # Facets place boundary-global first, then projects ordered by count DESC, label ASC.
+    assert body["scopes"] == [
+        {"scope": "boundary:personal", "label": "全局", "project": None, "count": 1},
+        {"scope": "project:alpha-app", "label": "alpha-app", "project": "alpha-app", "count": 2},
+        {"scope": "project:beta-app", "label": "beta-app", "project": "beta-app", "count": 1},
+    ]
+
+    # Filtering by project scope returns only matching items and scoped counts, while keeping
+    # all boundary scopes in `scopes` for quick switching.
+    alpha_res = client.get(
+        "/api/memory/items",
+        params={"boundary": "personal", "status": "active", "scope": "project:alpha-app"},
+        headers=LOCAL_HEADERS,
+    )
+    assert alpha_res.status_code == 200
+    alpha_body = alpha_res.json()
+    assert {item["id"] for item in alpha_body["items"]} == {m_alpha1.id, m_alpha2.id}
+    assert alpha_body["counts"]["active"] == 2
+    assert alpha_body["counts"]["l0"] == 0
+    assert len(alpha_body["scopes"]) == 3
+
+    global_res = client.get(
+        "/api/memory/items",
+        params={"boundary": "personal", "status": "active", "scope": "boundary:personal"},
+        headers=LOCAL_HEADERS,
+    )
+    assert global_res.status_code == 200
+    assert [item["id"] for item in global_res.json()["items"]] == [m_global.id]
+    assert global_res.json()["counts"]["l0"] == 1
+    assert m_beta.id not in {item["id"] for item in global_res.json()["items"]}
+
+
+

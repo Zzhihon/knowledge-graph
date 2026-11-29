@@ -1914,6 +1914,7 @@ class MemoryService:
         self,
         *,
         boundary: str | None = None,
+        scope: str | None = None,
         status: str | Iterable[str] | None = None,
         tier: str | None = None,
         kind: str | None = None,
@@ -1931,6 +1932,9 @@ class MemoryService:
             if boundary is not None:
                 where.append("boundary = ?")
                 params.append(boundary)
+            if scope is not None:
+                where.append("scope = ?")
+                params.append(scope)
             if status is not None:
                 if isinstance(status, str):
                     where.append("status = ?")

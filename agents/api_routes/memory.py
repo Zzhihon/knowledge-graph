@@ -109,7 +109,13 @@ def _zero_counts() -> dict[str, int]:
     }
 
 
-def _compute_counts(db_path: Path, *, boundary: str | None, now: int) -> dict[str, int]:
+def _compute_counts(
+    db_path: Path,
+    *,
+    boundary: str | None,
+    scope: str | None = None,
+    now: int,
+) -> dict[str, int]:
     counts = _zero_counts()
     try:
         conn = connect_ro(db_path)
@@ -117,8 +123,15 @@ def _compute_counts(db_path: Path, *, boundary: str | None, now: int) -> dict[st
         return counts
 
     try:
-        where = "WHERE boundary = ?" if boundary is not None else ""
-        params: list[Any] = [boundary] if boundary is not None else []
+        clauses: list[str] = []
+        params: list[Any] = []
+        if boundary is not None:
+            clauses.append("boundary = ?")
+            params.append(boundary)
+        if scope is not None:
+            clauses.append("scope = ?")
+            params.append(scope)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         rows = conn.execute(
             f"SELECT status, tier, review_after FROM memory_item {where}",
             params,
@@ -134,6 +147,89 @@ def _compute_counts(db_path: Path, *, boundary: str | None, now: int) -> dict[st
                 if ra is not None and now > int(ra):
                     counts["stale"] += 1
         return counts
+    finally:
+        conn.close()
+
+
+def _compute_scopes(
+    db_path: Path,
+    *,
+    boundary: str | None,
+    statuses: list[str] | None,
+) -> list[dict[str, Any]]:
+    """Aggregate scope/project facets for the current boundary and status tab (`connect_ro`)."""
+    try:
+        conn = connect_ro(db_path)
+    except FileNotFoundError:
+        return []
+
+    try:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if boundary is not None:
+            clauses.append("boundary = ?")
+            params.append(boundary)
+        if statuses:
+            placeholders = ", ".join("?" for _ in statuses)
+            clauses.append(f"status IN ({placeholders})")
+            params.extend(statuses)
+        else:
+            clauses.append("status != 'superseded'")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = conn.execute(
+            f"""
+            SELECT scope, COUNT(*) AS cnt
+            FROM memory_item
+            {where}
+            GROUP BY scope
+            """,
+            params,
+        ).fetchall()
+
+        facets: list[dict[str, Any]] = []
+        for row in rows:
+            scope_val = str(row["scope"])
+            count = int(row["cnt"])
+            if scope_val.startswith("project:"):
+                proj = scope_val.split(":", 1)[1]
+                facets.append(
+                    {
+                        "scope": scope_val,
+                        "label": proj,
+                        "project": proj,
+                        "count": count,
+                    }
+                )
+            elif scope_val.startswith("boundary:"):
+                b_name = scope_val.split(":", 1)[1]
+                label = "全局" if boundary is not None else f"{b_name} 全局"
+                facets.append(
+                    {
+                        "scope": scope_val,
+                        "label": label,
+                        "project": None,
+                        "count": count,
+                    }
+                )
+            else:
+                facets.append(
+                    {
+                        "scope": scope_val,
+                        "label": scope_val,
+                        "project": None,
+                        "count": count,
+                    }
+                )
+
+        # Boundary-global scopes first, then project scopes ordered by count DESC, label ASC.
+        facets.sort(
+            key=lambda f: (
+                0 if f["project"] is None else 1,
+                -int(f["count"]),
+                str(f["label"]).lower(),
+            )
+        )
+        return facets
     finally:
         conn.close()
 
@@ -197,6 +293,7 @@ def list_memory_items(
     vault: VaultDep,
     svc: ServiceDep,
     boundary: str | None = None,
+    scope: str | None = None,
     status: str | None = None,
     tier: str | None = None,
     kind: str | None = None,
@@ -205,6 +302,7 @@ def list_memory_items(
     limit: Annotated[int, Query(ge=1, le=1000)] = 200,
 ) -> dict[str, Any]:
     clean_boundary = _clean_optional_str(boundary)
+    clean_scope = _clean_optional_str(scope)
     clean_tier = _clean_optional_str(tier)
     clean_kind = _clean_optional_str(kind)
     clean_q = _clean_optional_str(q)
@@ -226,11 +324,13 @@ def list_memory_items(
 
     now = svc.now()
     boundaries, configured, config_error = _load_boundaries_meta(vault)
-    counts = _compute_counts(svc.db_path, boundary=clean_boundary, now=now)
+    counts = _compute_counts(svc.db_path, boundary=clean_boundary, scope=clean_scope, now=now)
+    scopes = _compute_scopes(svc.db_path, boundary=clean_boundary, statuses=statuses)
 
     fetch_limit = max(limit, 2000) if (clean_q or stale_only) else limit
     records = svc.list_memories(
         boundary=clean_boundary,
+        scope=clean_scope,
         status=statuses,
         tier=clean_tier,
         kind=clean_kind,
@@ -248,6 +348,7 @@ def list_memory_items(
         "items": [_serialize_record(r, now) for r in records],
         "counts": counts,
         "boundaries": boundaries,
+        "scopes": scopes,
         "configured": configured,
         "db_exists": svc.db_path.is_file(),
         "now": now,

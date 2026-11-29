@@ -50,6 +50,7 @@ import {
   type MemoryCounts,
   type MemoryItem,
   type MemoryKind,
+  type ScopeFacet,
   type SkillProposalItem,
 } from '../lib/memory'
 import { useReader } from '../lib/library'
@@ -390,6 +391,7 @@ interface MemoryCardProps {
   boundaryMeta?: BoundaryMeta
   busy: boolean
   nowSec: number
+  onSelectScope?: (boundary: string, scope: string) => void
   onConfirm: (item: MemoryItem, promoteL0: boolean) => Promise<void>
   onReject: (item: MemoryItem, reason: string) => Promise<void>
   onCorrect: (item: MemoryItem, content: string, validFrom?: string, validUntil?: string) => Promise<boolean>
@@ -402,6 +404,7 @@ function MemoryCard({
   boundaryMeta,
   busy,
   nowSec,
+  onSelectScope,
   onConfirm,
   onReject,
   onCorrect,
@@ -489,9 +492,21 @@ function MemoryCard({
             {STATUS_LABEL[item.status] ?? item.status}
           </span>
         )}
-        <span className="k-chip plain" style={chipTone('--k-ink-2', '--k-sunk')}>
-          {item.boundary} · {item.scope}
-        </span>
+        {onSelectScope ? (
+          <button
+            type="button"
+            onClick={() => onSelectScope(item.boundary, item.scope)}
+            className="k-chip plain cursor-pointer transition-opacity hover:opacity-80"
+            style={chipTone('--k-ink-2', '--k-sunk')}
+            title={`点击按 ${item.scope} 筛选`}
+          >
+            {item.boundary} · {item.scope}
+          </button>
+        ) : (
+          <span className="k-chip plain" style={chipTone('--k-ink-2', '--k-sunk')}>
+            {item.boundary} · {item.scope}
+          </span>
+        )}
         {nonExportable && (
           <span
             className="k-chip plain"
@@ -747,6 +762,7 @@ export default function MemoryView() {
   const [tab, setTab] = useState<TabKey>('triage')
   const [selectedBoundary, setSelectedBoundary] = useState<string>('')
   const [searchInput, setSearchInput] = useState('')
+  const [selectedScope, setSelectedScope] = useState('')
   const [searchQuery, setSearchQuery] = useState('')
   const [kindFilter, setKindFilter] = useState<MemoryKind | ''>('')
   const [staleOnly, setStaleOnly] = useState(false)
@@ -755,6 +771,7 @@ export default function MemoryView() {
   const [items, setItems] = useState<MemoryItem[]>([])
   const [counts, setCounts] = useState<MemoryCounts>(EMPTY_COUNTS)
   const [boundaries, setBoundaries] = useState<BoundaryMeta[]>([])
+  const [scopes, setScopes] = useState<ScopeFacet[]>([])
   const [configured, setConfigured] = useState<boolean>(true)
   const [dbExists, setDbExists] = useState<boolean>(false)
   const [configError, setConfigError] = useState<string | undefined>(undefined)
@@ -787,9 +804,10 @@ export default function MemoryView() {
     const statusParam =
       tab === 'triage' || tab === 'active' || tab === 'hidden'
         ? TAB_STATUS[tab]
-        : 'candidate,disputed'
+        : 'active'
     const res = await fetchMemoryItems({
       boundary: selectedBoundary || undefined,
+      scope: selectedScope || undefined,
       status: statusParam,
       kind: kindFilter || undefined,
       q: searchQuery || undefined,
@@ -799,12 +817,13 @@ export default function MemoryView() {
     setItems(res.items)
     setCounts(res.counts)
     setBoundaries(res.boundaries)
+    setScopes(res.scopes ?? [])
     setConfigured(res.configured)
     setDbExists(res.db_exists)
     setConfigError(res.config_error)
     setNowSec(res.now)
     return res
-  }, [tab, selectedBoundary, kindFilter, searchQuery, staleOnly])
+  }, [tab, selectedBoundary, selectedScope, kindFilter, searchQuery, staleOnly])
 
   const loadL0 = useCallback(async (boundaryOverride?: string, projectOverride?: string) => {
     const targetBoundary = boundaryOverride ?? (l0Boundary || selectedBoundary)
@@ -864,6 +883,29 @@ export default function MemoryView() {
   useEffect(() => {
     if (selectedBoundary) setL0Boundary(selectedBoundary)
   }, [selectedBoundary])
+
+  useEffect(() => {
+    if (selectedScope.startsWith('project:')) {
+      const slug = selectedScope.slice('project:'.length)
+      setL0ProjectInput(slug)
+      setL0Project(slug)
+    } else if (selectedScope === '') {
+      setL0ProjectInput('')
+      setL0Project('')
+    }
+  }, [selectedScope])
+
+  const handleBoundarySelect = (nextBoundary: string) => {
+    setSelectedBoundary(nextBoundary)
+    setSelectedScope('')
+  }
+
+  const handleSelectCardScope = (itemBoundary: string, itemScope: string) => {
+    if (selectedBoundary && selectedBoundary !== itemBoundary) {
+      setSelectedBoundary(itemBoundary)
+    }
+    setSelectedScope((cur) => (cur === itemScope ? '' : itemScope))
+  }
 
   useEffect(() => {
     const timer = setTimeout(() => setSearchQuery(searchInput.trim()), 200)
@@ -1011,25 +1053,49 @@ export default function MemoryView() {
     }
   }
 
+  const matchesBoundaryAndScope = useCallback(
+    (entry: { boundary: string; scope: string }) => {
+      if (selectedBoundary && entry.boundary !== selectedBoundary) return false
+      if (selectedScope && entry.scope !== selectedScope) return false
+      return true
+    },
+    [selectedBoundary, selectedScope],
+  )
+
   const filteredDreamPromotions = useMemo(() => {
     const list = dreamReport?.promotion_proposals ?? []
-    return selectedBoundary ? list.filter((p) => p.boundary === selectedBoundary) : list
-  }, [dreamReport, selectedBoundary])
+    return list.filter(matchesBoundaryAndScope)
+  }, [dreamReport, matchesBoundaryAndScope])
 
   const filteredDreamDemotions = useMemo(() => {
     const list = dreamReport?.demotions ?? []
-    return selectedBoundary ? list.filter((d) => d.boundary === selectedBoundary) : list
-  }, [dreamReport, selectedBoundary])
+    return list.filter(matchesBoundaryAndScope)
+  }, [dreamReport, matchesBoundaryAndScope])
 
   const filteredDreamConflicts = useMemo(() => {
     const list = dreamReport?.conflicts ?? []
-    return selectedBoundary ? list.filter((c) => c.boundary === selectedBoundary) : list
-  }, [dreamReport, selectedBoundary])
+    return list.filter(matchesBoundaryAndScope)
+  }, [dreamReport, matchesBoundaryAndScope])
 
   const filteredDreamDuplicates = useMemo(() => {
     const list = dreamReport?.duplicates ?? []
-    return selectedBoundary ? list.filter((d) => d.boundary === selectedBoundary) : list
-  }, [dreamReport, selectedBoundary])
+    return list.filter(matchesBoundaryAndScope)
+  }, [dreamReport, matchesBoundaryAndScope])
+
+  const scopeTotalCount = useMemo(
+    () => scopes.reduce((sum, s) => sum + s.count, 0),
+    [scopes],
+  )
+
+  const projectSlugs = useMemo(
+    () => scopes.map((s) => s.project).filter((p): p is string => Boolean(p)),
+    [scopes],
+  )
+
+  const selectedScopeMissingFromFacets = useMemo(
+    () => Boolean(selectedScope) && !scopes.some((s) => s.scope === selectedScope),
+    [selectedScope, scopes],
+  )
 
   const unsavedDryRunSkills = useMemo(() => {
     if (!dreamReport) return []
@@ -1045,7 +1111,7 @@ export default function MemoryView() {
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-2">
         <h1 className="text-[28px] font-[650] tracking-[0.01em] text-k-ink">记忆审核</h1>
         <span className="text-[15px] text-k-ink3">审核跨宿主候选记忆、争议与 L0 核心规则</span>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex items-center gap-2 md:pr-24">
           <button
             type="button"
             className={showAddForm ? btnPrimary : btn}
@@ -1092,7 +1158,7 @@ export default function MemoryView() {
         <span className="text-[12.5px] text-k-ink4">边界：</span>
         <button
           type="button"
-          onClick={() => setSelectedBoundary('')}
+          onClick={() => handleBoundarySelect('')}
           className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[13px] transition-colors ${
             selectedBoundary === ''
               ? 'border-k-accent bg-k-accent-soft font-semibold text-k-ink'
@@ -1107,7 +1173,7 @@ export default function MemoryView() {
             <button
               key={b.name}
               type="button"
-              onClick={() => setSelectedBoundary(b.name)}
+              onClick={() => handleBoundarySelect(b.name)}
               className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[13px] transition-colors ${
                 active
                   ? 'border-k-accent bg-k-accent-soft font-semibold text-k-ink'
@@ -1130,6 +1196,56 @@ export default function MemoryView() {
           )
         })}
       </div>
+
+      {/* Project / scope filter pills */}
+      {(scopes.length > 0 || selectedScopeMissingFromFacets) && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+          <span className="text-[12.5px] text-k-ink4">项目：</span>
+          <button
+            type="button"
+            onClick={() => setSelectedScope('')}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[12.5px] transition-colors ${
+              selectedScope === ''
+                ? 'border-k-accent bg-k-accent-soft font-semibold text-k-ink'
+                : 'border-k-line bg-k-surface text-k-ink3 hover:border-k-line-strong hover:text-k-ink'
+            }`}
+          >
+            <span>全部项目</span>
+            <span className="k-num text-[11.5px] text-k-ink4">{scopeTotalCount}</span>
+          </button>
+          {scopes.map((sf) => {
+            const active = selectedScope === sf.scope
+            return (
+              <button
+                key={sf.scope}
+                type="button"
+                onClick={() => setSelectedScope(active ? '' : sf.scope)}
+                title={sf.scope}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[12.5px] transition-colors ${
+                  active
+                    ? 'border-k-accent bg-k-accent-soft font-semibold text-k-ink'
+                    : 'border-k-line bg-k-surface text-k-ink3 hover:border-k-line-strong hover:text-k-ink'
+                }`}
+              >
+                <span>{sf.label}</span>
+                <span className="k-num text-[11.5px] text-k-ink4">{sf.count}</span>
+              </button>
+            )
+          })}
+          {selectedScopeMissingFromFacets && (
+            <button
+              type="button"
+              onClick={() => setSelectedScope('')}
+              className="inline-flex items-center gap-1 rounded-full border border-k-accent bg-k-accent-soft px-2.5 py-0.5 text-[12.5px] font-semibold text-k-ink"
+              title="点击清除项目筛选"
+            >
+              <span>{selectedScope.replace(/^project:/, '')}</span>
+              <span className="k-num text-[11.5px] text-k-ink4">0</span>
+              <X className="h-3 w-3 text-k-ink3" />
+            </button>
+          )}
+        </div>
+      )}
 
       {/* View tabs & search bar */}
       <div className="mt-4 flex flex-wrap items-center gap-3">
@@ -1302,6 +1418,7 @@ export default function MemoryView() {
                   boundaryMeta={boundaryMap.get(item.boundary)}
                   busy={busy}
                   nowSec={nowSec}
+                  onSelectScope={handleSelectCardScope}
                   onConfirm={handleConfirm}
                   onReject={handleReject}
                   onCorrect={handleCorrect}
@@ -1348,6 +1465,7 @@ export default function MemoryView() {
                 <input
                   id="l0-project-input"
                   type="text"
+                  list="l0-project-options"
                   value={l0ProjectInput}
                   onChange={(e) => setL0ProjectInput(e.target.value)}
                   onKeyDown={(e) => {
@@ -1356,9 +1474,14 @@ export default function MemoryView() {
                       void loadL0(l0Boundary || selectedBoundary, l0ProjectInput)
                     }
                   }}
-                  placeholder="输入项目 slug（如 demo-app）回车以叠加 project 级 L0"
+                  placeholder="输入或选择项目 slug（如 demo-app）回车以叠加 project 级 L0"
                   className={field}
                 />
+                <datalist id="l0-project-options">
+                  {projectSlugs.map((slug) => (
+                    <option key={slug} value={slug} />
+                  ))}
+                </datalist>
               </div>
               <button
                 type="button"
