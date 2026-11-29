@@ -9,8 +9,10 @@ section that only says "改成两阶段提交" still knows which entry and topic
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
 
 import frontmatter
@@ -45,6 +47,12 @@ class Entry:
     tags: list[str]
     body: str
     sha: str
+    status: str = ""
+    confidence: float | None = None
+    scope: str = "personal"
+    supersedes: str = ""
+    source_date: str = ""
+    board_dir: str = ""
 
 
 @dataclass
@@ -80,6 +88,71 @@ def _as_list(value: Any) -> list[str]:
     return [str(value)]
 
 
+def _parse_status(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value.strip().lower()
+    return "invalid"
+
+
+def _parse_confidence(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        val = float(value)
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            val = float(text)
+        except ValueError:
+            return None
+    else:
+        return None
+    return val if math.isfinite(val) and 0.0 <= val <= 1.0 else None
+
+
+def _parse_scope(value: Any) -> str:
+    if isinstance(value, str):
+        cleaned = value.strip().lower()
+        return cleaned or "personal"
+    return "personal"
+
+
+def _parse_supersedes(value: Any) -> str:
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, list):
+        parts = [item.strip() for item in value if isinstance(item, str) and item.strip()]
+        return ",".join(parts)
+    return ""
+
+
+def _parse_date(value: Any) -> str:
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()[:10]
+    if isinstance(value, str):
+        cleaned = value.strip()
+        return cleaned[:10] if cleaned else ""
+    return ""
+
+
+def _parse_source_date(meta: dict[str, Any]) -> str:
+    src = meta.get("source")
+    candidates: list[Any] = []
+    if isinstance(src, dict):
+        candidates.append(src.get("date"))
+    candidates.append(meta.get("updated"))
+    candidates.append(meta.get("created"))
+    for raw in candidates:
+        parsed = _parse_date(raw)
+        if parsed:
+            return parsed
+    return ""
+
+
 def load(vault: Path, rel: str) -> Entry | None:
     """Parse one entry file; None when it has no `id` (templates, drafts without frontmatter)."""
     raw = (vault / rel).read_bytes()
@@ -100,6 +173,12 @@ def load(vault: Path, rel: str) -> Entry | None:
         tags=_as_list(meta.get("tags")),
         body=post.content,
         sha=hashlib.sha256(raw).hexdigest(),
+        status=_parse_status(meta.get("status")),
+        confidence=_parse_confidence(meta.get("confidence")),
+        scope=_parse_scope(meta.get("scope")),
+        supersedes=_parse_supersedes(meta.get("supersedes")),
+        source_date=_parse_source_date(meta),
+        board_dir=rel.split("/", 1)[0],
     )
 
 
@@ -151,7 +230,17 @@ def _prefix(entry: Entry, heading: str) -> str:
 
 
 def chunks(entry: Entry, granularity: str = "section") -> list[Chunk]:
-    meta = {"type": entry.type, "domain": entry.domain, "tags": entry.tags}
+    meta = {
+        "type": entry.type,
+        "domain": entry.domain,
+        "tags": entry.tags,
+        "status": entry.status,
+        "confidence": entry.confidence,
+        "scope": entry.scope,
+        "supersedes": entry.supersedes,
+        "source_date": entry.source_date,
+        "board_dir": entry.board_dir or entry.path.split("/", 1)[0],
+    }
 
     def make(i: int, heading: str, body: str) -> Chunk:
         return Chunk(
@@ -162,7 +251,7 @@ def chunks(entry: Entry, granularity: str = "section") -> list[Chunk]:
             heading=heading,
             body=body,
             text=f"{_prefix(entry, heading)}\n\n{body}".strip(),
-            meta=meta,
+            meta=dict(meta),
         )
 
     if granularity == "entry":

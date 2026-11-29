@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from kg.retrieval.models import Embedder
 
 TABLE = "chunks"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def index_root(vault: Path) -> Path:
@@ -243,6 +243,16 @@ class Index:
                 "heading": c.heading,
                 "type": c.meta.get("type", ""),
                 "domain": list(c.meta.get("domain", [])),
+                "status": str(c.meta.get("status") or ""),
+                "confidence": (
+                    float(c.meta["confidence"])
+                    if c.meta.get("confidence") is not None
+                    else -1.0
+                ),
+                "scope": str(c.meta.get("scope") or "personal"),
+                "supersedes": str(c.meta.get("supersedes") or ""),
+                "source_date": str(c.meta.get("source_date") or ""),
+                "board_dir": c.path.split("/", 1)[0],
                 "body": c.body,
                 "text": c.text,
                 "tokens": " ".join(tokenize(c.text)),
@@ -260,6 +270,12 @@ class Index:
         manifest = self.manifest()
         if manifest is None:
             raise IndexMissingError("检索索引还没建，不能增量更新", hint="运行 kg index rebuild")
+        if manifest.get("schema") != SCHEMA_VERSION:
+            raise RetrievalError(
+                f"索引结构版本已升级（旧 v{manifest.get('schema')} → 新 v{SCHEMA_VERSION}），"
+                "需要重建索引",
+                hint="运行 kg index rebuild",
+            )
         granularity = granularity or manifest["granularity"]
         if manifest["model"] != embedder.name or manifest["granularity"] != granularity:
             raise RetrievalError(

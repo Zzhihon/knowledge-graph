@@ -144,6 +144,83 @@ def test_connect_refuses_a_newer_store(tmp_path: Path) -> None:
         _db(tmp_path)
 
 
+def test_connect_readonly_reads_state_db_and_refuses_writes(tmp_path: Path) -> None:
+    path = tmp_path / "vault" / ".kg" / "plane" / "state.db"
+    writer = store.connect(path)
+    store.upsert_resources(
+        writer,
+        [Resource("service:port:8080", "service", "web", "services", {"port": 8080})],
+        now=T0,
+    )
+    store.append_signals(writer, [Signal("service:port:8080", T0, "up", 12.0, "ms")])
+
+    # Open read-only even while the WAL writer connection is still open.
+    ro = store.connect_readonly(path)
+    try:
+        rows = store.list_resources(ro)
+        assert [r["id"] for r in rows] == ["service:port:8080"]
+        assert rows[0]["status"] == "up" and rows[0]["value"] == 12.0
+
+        for sql in (
+            "INSERT INTO resource(id, kind, name, source, attrs, first_seen, last_seen)"
+            " VALUES ('service:port:9', 'service', 'x', 's', '{}', 1, 1)",
+            "UPDATE resource SET name = 'hacked' WHERE id = 'service:port:8080'",
+            "DELETE FROM resource",
+            "CREATE TABLE forbidden(id INTEGER PRIMARY KEY)",
+        ):
+            with pytest.raises(sqlite3.OperationalError):
+                ro.execute(sql)
+
+        with pytest.raises(sqlite3.OperationalError):
+            store.upsert_resources(ro, [Resource("service:port:9", "service", "x", "services")])
+    finally:
+        ro.close()
+        writer.close()
+
+
+def test_connect_readonly_never_creates_missing_db_and_handles_memory_and_version(
+    tmp_path: Path,
+) -> None:
+    missing = tmp_path / "does-not-exist" / "state.db"
+    with pytest.raises(FileNotFoundError):
+        store.connect_readonly(missing)
+    assert not missing.exists()
+    assert not missing.parent.exists()
+
+    # In-memory fallback has empty schema and rejects writes.
+    mem = store.connect_readonly(":memory:")
+    try:
+        assert store.list_resources(mem) == []
+        assert store.list_incidents(mem) == []
+        with pytest.raises(sqlite3.OperationalError):
+            mem.execute("CREATE TABLE t(x INT)")
+        with pytest.raises(sqlite3.OperationalError):
+            store.open_incident(mem, resource_id="service:x", rule="r", opened_at=T0)
+    finally:
+        mem.close()
+
+    # Newer schema version is refused without mutating the DB.
+    path = tmp_path / "newer" / "state.db"
+    writer = store.connect(path)
+    writer.execute(f"PRAGMA user_version = {store.SCHEMA_VERSION + 1}")
+    writer.close()
+    with pytest.raises(RuntimeError, match="比代码认识的"):
+        store.connect_readonly(path)
+
+    # Opening a rollback-journal DB read-only must NOT switch it to WAL mode.
+    non_wal = tmp_path / "non_wal.db"
+    raw = sqlite3.connect(str(non_wal), isolation_level=None)
+    store.migrate(raw)
+    assert raw.execute("PRAGMA journal_mode").fetchone()[0] != "wal"
+    raw.close()
+    ro = store.connect_readonly(non_wal)
+    try:
+        assert ro.execute("PRAGMA journal_mode").fetchone()[0] != "wal"
+        assert store.list_resources(ro) == []
+    finally:
+        ro.close()
+
+
 def test_upsert_tracks_new_and_returning_and_mark_gone(tmp_path: Path) -> None:
     conn = _db(tmp_path)
     a = Resource("service:port:1", "service", "a", "services", {"port": 1})
