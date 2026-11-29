@@ -399,6 +399,9 @@ class SqliteNumpyVaultIndex:
                 )
             )
 
+        # Match LanceDB Searcher's last-wins behavior when a vault contains duplicate entry ids.
+        deduped = list({row[0]: row for row in prepared}.values())
+
         conn = sqlite3.connect(str(target))
         try:
             conn.execute("PRAGMA journal_mode = WAL")
@@ -409,13 +412,13 @@ class SqliteNumpyVaultIndex:
             with conn:
                 conn.executemany(
                     """
-                    INSERT INTO vault_chunk (
+                    INSERT OR REPLACE INTO vault_chunk (
                         chunk_id, entry_id, path, title, heading, type, domain,
                         status, confidence, scope, supersedes, source_date, board_dir,
                         body, tokens, vector, vector_dim
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    prepared,
+                    deduped,
                 )
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         finally:
@@ -427,7 +430,7 @@ class SqliteNumpyVaultIndex:
             terms=term_list,
             embedder=embedder,
             build_seconds=build_seconds,
-            row_count=len(prepared),
+            row_count=len(deduped),
             vector_dim=dim or 0,
         )
 
