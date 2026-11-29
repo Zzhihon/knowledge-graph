@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, Query
 
 from agents.api_routes.plane import plane_db_path
 from kg.plane.progress import WAITING_WINDOW
-from kg.plane.store import connect, list_resources
+from kg.plane.store import connect_readonly, list_resources
 
 if TYPE_CHECKING:
     import sqlite3
@@ -34,7 +34,7 @@ DbPath = Annotated[Path, Depends(plane_db_path)]
 def _open(path: Path) -> Iterator[sqlite3.Connection]:
     # Opened and closed inside the endpoint, on one thread: a yield dependency may close it
     # from another threadpool thread, which sqlite3 refuses under concurrent requests.
-    conn = connect(path if path.exists() else ":memory:")
+    conn = connect_readonly(path if path.exists() else ":memory:")
     try:
         yield conn
     finally:

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "kg-memory": {
+      "command": "/path/to/knowledge-graph/.venv/bin/kg",
+      "args": ["mcp", "serve", "--profile", "memory"]
+    }
+  }
+}

@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 
     from kg.retrieval.search import Result
 
-    SearchFn = Callable[[str, int, dict[str, str] | None, bool], Result]
+    SearchFn = Callable[[str, int, dict[str, Any] | None, bool], Result]
 
 DAY = 86400
 BODY_CHARS = 30_000  # get_entry: longer bodies are cut here (`truncated: true`)
@@ -87,21 +87,51 @@ class Plane:
     db: Path
     search_fn: SearchFn | None = None  # tests swap the index for a stub
     clock: Callable[[], int] = field(default=lambda: int(time.time()))
+    cwd: Path | None = None
+    pinned_cwd: Path | None = None
+    memory_db: Path | None = None
 
-    def search(self, query: str, top_k: int, filters: dict[str, str] | None,
-               rerank: bool) -> Result:
+    def search(self, query: str, top_k: int, filters: dict[str, Any] | None,
+               rerank: bool, *, include_inactive: bool = False) -> Result:
         if self.search_fn is not None:
             return self.search_fn(query, top_k, filters, rerank)
         from kg.retrieval.service import get_searcher
 
         return get_searcher("hybrid", rerank, vault=self.vault).search(
-            query, top_k=top_k, filters=filters)
+            query, top_k=top_k, filters=filters, include_inactive=include_inactive)
 
     def connect(self) -> Any:
-        from kg.plane.store import connect
+        from kg.plane.store import connect_readonly
 
-        # Reading never creates the store, like the API.
-        return connect(self.db if self.db.exists() else ":memory:")
+        # Engine-level read-only connection: never creates the store or runs migrations.
+        return connect_readonly(self.db if self.db.exists() else ":memory:")
+
+    def memory_service(self) -> Any:
+        from kg.memory.service import MemoryService
+
+        return MemoryService(vault=self.vault, db_path=self.memory_db, clock=self.clock)
+
+    def effective_cwd(self, requested: str | Path | None = None) -> Path:
+        from kg.memory.boundaries import load_boundaries_config, resolve_cwd
+        from kg.memory.model import BoundaryViolationError
+
+        if self.pinned_cwd is not None:
+            pinned = self.pinned_cwd.resolve()
+            if requested is None:
+                return pinned
+            target = Path(requested).resolve()
+            cfg = load_boundaries_config(self.vault)
+            pinned_match = resolve_cwd(pinned, cfg)
+            target_match = resolve_cwd(target, cfg)
+            if pinned_match is None or target_match is None \
+                    or pinned_match.boundary != target_match.boundary:
+                raise BoundaryViolationError("禁止跨过已锁定的工作区信任边界访问记忆")
+            return target
+        if requested is not None:
+            return Path(requested).resolve()
+        if self.cwd is not None:
+            return self.cwd.resolve()
+        return Path.cwd().resolve()
 
 
 # ── search_knowledge / get_entry ────────────────────────────────────────────────────────────────
@@ -130,7 +160,7 @@ def _board_of(path: str) -> str:
 
 
 def search_knowledge(plane: Plane, query: str, board: str | None = None, limit: int = 5,
-                     rerank: bool = False) -> dict[str, Any]:
+                     rerank: bool = False, include_inactive: bool = False) -> dict[str, Any]:
     from kg.plane.heal.index_status import search_warning
     from kg.retrieval.errors import RetrievalError
 
@@ -144,9 +174,13 @@ def search_knowledge(plane: Plane, query: str, board: str | None = None, limit: 
         out["error"] = _err("unknown_board", f"没有板块 {board}",
                             "可选：" + "、".join(BOARDS) + "，或目录名 / 条目类型")
         return out
+    filters: dict[str, Any] | None = {"dirs": dirs} if dirs else None
     try:
-        # A board filter is applied after fusion, so take a deeper pool first.
-        result = plane.search(query, 50 if dirs else limit, None, rerank)
+        # Push board pre-filter into Searcher v2; keep fallback filter for custom stubs.
+        pool_limit = 50 if (dirs and plane.search_fn is not None) else limit
+        result = plane.search(
+            query, pool_limit, filters, rerank, include_inactive=include_inactive,
+        )
     except RetrievalError as exc:
         out["error"] = exc.to_dict()
         return out
@@ -154,7 +188,8 @@ def search_knowledge(plane: Plane, query: str, board: str | None = None, limit: 
     out["results"] = [{
         "id": h.entry_id, "title": h.title, "path": h.path, "board": _board_of(h.path),
         "type": h.type, "domain": list(h.domain), "heading": h.heading, "snippet": h.snippet,
-        "score": round(h.score, 4),
+        "status": h.status, "confidence": h.confidence, "scope": h.scope,
+        "source_date": h.source_date, "score": round(h.score, 4),
     } for h in hits]
     warnings = list(result.warnings)
     stale = search_warning(plane.vault)
@@ -222,12 +257,19 @@ def get_entry(plane: Plane, id: str) -> dict[str, Any]:  # noqa: A002 - the tool
     post = frontmatter.load(str(file))
     meta = _jsonable(dict(post.metadata))
     body = post.content
-    return {
+    raw_status = meta.get("status")
+    norm_status = raw_status.strip().lower() if isinstance(raw_status, str) else ""
+    out: dict[str, Any] = {
         "id": str(meta.get("id") or file.stem), "title": meta.get("title") or file.stem,
         "path": file.relative_to(plane.vault).as_posix(), "type": meta.get("type"),
-        "status": meta.get("status"), "updated": meta.get("updated"), "frontmatter": meta,
+        "status": raw_status, "confidence": meta.get("confidence"),
+        "scope": meta.get("scope") or "personal", "supersedes": meta.get("supersedes"),
+        "updated": meta.get("updated"), "frontmatter": meta,
         "body": body[:BODY_CHARS], "truncated": len(body) > BODY_CHARS, "chars": len(body),
     }
+    if norm_status in ("superseded", "outdated"):
+        out["warning"] = f"该条目状态为 {norm_status}，已非现行结论，请核对最新替代版本"
+    return out
 
 
 # ── project_status / recent_sessions ────────────────────────────────────────────────────────────
@@ -600,3 +642,206 @@ def similar_incidents(plane: Plane, text: str, limit: int = 5, *,
     if not plane.db.exists():
         out["warning"] = "状态库还没建，没有历史事故；只查了知识库里的排障条目"
     return out
+
+
+# ── atomic operational memory (kg.memory) ───────────────────────────────────────────────────────
+
+
+def _memory_item_dict(record: Any, *, stale: bool | None = None,
+                      score: float | None = None,
+                      matched_by: tuple[str, ...] | None = None) -> dict[str, Any]:
+    item: dict[str, Any] = {
+        "id": record.id,
+        "lineage_id": record.lineage_id,
+        "version": record.version,
+        "kind": record.kind,
+        "content": record.content,
+        "canonical_key": record.canonical_key,
+        "boundary": record.boundary,
+        "scope": record.scope,
+        "source_kind": record.source_kind,
+        "status": record.status,
+        "tier": record.tier,
+        "pinned": record.pinned,
+        "evidence_ref": record.evidence_ref,
+        "valid_from": record.valid_from,
+        "valid_until": record.valid_until,
+        "review_after": _iso(record.review_after),
+        "created_at": _iso(record.created_at),
+        "confirmed_at": _iso(record.confirmed_at),
+        "restorable_until": _iso(record.restorable_until),
+    }
+    if stale is not None:
+        item["stale"] = stale
+    if score is not None:
+        item["score"] = round(float(score), 4)
+    if matched_by is not None:
+        item["matched_by"] = list(matched_by)
+    return item
+
+
+def _memory_error(exc: Exception) -> dict[str, Any]:
+    from kg.memory.model import (
+        BoundaryViolationError,
+        IdempotencyConflictError,
+        NotFoundError,
+        SensitiveContentError,
+        TombstoneBlockedError,
+        VersionConflictError,
+    )
+
+    if isinstance(exc, BoundaryViolationError):
+        return _err("boundary_denied", str(exc),
+                    "先在 <vault>/.kg/memory/boundaries.yaml 配置该目录的信任边界")
+    if isinstance(exc, SensitiveContentError):
+        return _err("sensitive_content", str(exc),
+                    "去掉密钥、token、私网地址或凭据后再提交")
+    if isinstance(exc, TombstoneBlockedError):
+        return _err("tombstone_blocked", str(exc),
+                    "该内容已被遗忘封锁，不可自动复活；如需恢复请走 CLI")
+    if isinstance(exc, IdempotencyConflictError):
+        return _err("idempotency_conflict", str(exc),
+                    "相同 idempotency_key 不允许承载不同内容，请更换键")
+    if isinstance(exc, VersionConflictError):
+        return _err("version_conflict", str(exc))
+    if isinstance(exc, NotFoundError):
+        return _err("memory_not_found", str(exc))
+    return _err("invalid_request", str(exc))
+
+
+def memory_recall(
+    plane: Plane,
+    query: str,
+    cwd: str | None = None,
+    kind: str | None = None,
+    limit: int = 8,
+    include_candidates: bool = False,
+    as_of: str | None = None,
+) -> dict[str, Any]:
+    """Read-only recall over atomic operational memories strictly inside caller's boundary."""
+    from kg.memory.model import MemoryError as KgMemoryError
+
+    limit = max(1, min(int(limit or 8), 20))
+    out: dict[str, Any] = {"query": query, "results": []}
+    try:
+        effective = plane.effective_cwd(cwd)
+        svc = plane.memory_service()
+        hits = svc.recall(
+            query,
+            cwd=effective,
+            kind=kind,  # type: ignore[arg-type]
+            limit=limit,
+            include_candidates=bool(include_candidates),
+            as_of=as_of,
+        )
+    except (KgMemoryError, ValueError) as exc:
+        out["error"] = _memory_error(exc)
+        return out
+    out["results"] = [
+        _memory_item_dict(h.memory, stale=h.stale, score=h.score, matched_by=h.matched_by)
+        for h in hits
+    ]
+    out["count"] = len(out["results"])
+    return out
+
+
+def memory_read(plane: Plane, id: str, cwd: str | None = None) -> dict[str, Any]:  # noqa: A002
+    """Read a single visible atomic memory strictly inside caller's boundary (`connect_ro`)."""
+    from kg.memory.model import MemoryError as KgMemoryError
+
+    try:
+        effective = plane.effective_cwd(cwd)
+        svc = plane.memory_service()
+        rec = svc.get_memory(id.strip(), cwd=effective)
+    except (KgMemoryError, ValueError) as exc:
+        return {"id": id, "error": _memory_error(exc)}
+    return _memory_item_dict(rec)
+
+
+def memory_propose(
+    plane: Plane,
+    content: str,
+    kind: str,
+    cwd: str | None = None,
+    scope: str | None = None,
+    canonical_key: str | None = None,
+    evidence_ref: str | None = None,
+    valid_from: str | None = None,
+    valid_until: str | None = None,
+    idempotency_key: str | None = None,
+    source_agent: str | None = None,
+    session_id: str | None = None,
+) -> dict[str, Any]:
+    """Submit a pending candidate memory (`status='candidate'`, `tier='L1'`, never auto-active)."""
+    from kg.memory.model import MemoryError as KgMemoryError
+    from kg.memory.model import OriginRecord
+
+    origins: list[OriginRecord] = []
+    if source_agent or session_id:
+        origins.append(OriginRecord(
+            source=(source_agent or "mcp").strip(),
+            session_id=(session_id or "").strip(),
+            locator="",
+            role="user",
+            verified=False,
+        ))
+    try:
+        effective = plane.effective_cwd(cwd)
+        svc = plane.memory_service()
+        rec = svc.propose(
+            content,
+            kind=kind,  # type: ignore[arg-type]
+            cwd=effective,
+            scope=scope,
+            canonical_key=canonical_key,
+            evidence_ref=evidence_ref,
+            valid_from=valid_from,
+            valid_until=valid_until,
+            idempotency_key=idempotency_key,
+            origins=origins,
+            actor=f"mcp:{(source_agent or 'kg-memory').strip()}",
+        )
+    except (KgMemoryError, ValueError) as exc:
+        return {"error": _memory_error(exc)}
+    return {
+        "memory": _memory_item_dict(rec),
+        "hint": (
+            "已提交为待确认候选（status=candidate, tier=L1）；"
+            f"生效请运行：kg memory confirm {rec.id}"
+        ),
+    }
+
+
+def memory_forget(
+    plane: Plane,
+    id: str,  # noqa: A002
+    reason: str = "",
+    cwd: str | None = None,
+) -> dict[str, Any]:
+    """Reversible 30-day memory suppression strictly inside caller's boundary."""
+    from kg.memory.boundaries import load_boundaries_config, resolve_cwd
+    from kg.memory.model import BoundaryViolationError
+    from kg.memory.model import MemoryError as KgMemoryError
+
+    try:
+        effective = plane.effective_cwd(cwd)
+        cfg = load_boundaries_config(plane.vault)
+        match = resolve_cwd(effective, cfg)
+        if match is None:
+            raise BoundaryViolationError("当前目录未命中任何信任边界，拒绝遗忘操作（fail-closed）")
+        if not match.allow_write:
+            raise BoundaryViolationError(f"信任边界 {match.boundary!r} 不允许写入或遗忘")
+        svc = plane.memory_service()
+        rec = svc.forget(
+            id.strip(),
+            reason=reason,
+            hard=False,
+            boundary=match.boundary,
+            actor="mcp:kg-memory",
+        )
+    except (KgMemoryError, ValueError) as exc:
+        return {"id": id, "error": _memory_error(exc)}
+    return {
+        "memory": _memory_item_dict(rec),
+        "hint": f"已立即停止召回（30 天内可逆）；如需恢复请运行：kg memory restore {rec.id}",
+    }

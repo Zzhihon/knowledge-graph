@@ -14,7 +14,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from kg.plane.store import connect, list_incidents, list_resources, list_signals
+from kg.plane.store import connect_readonly, list_incidents, list_resources, list_signals
 
 router = APIRouter(prefix="/plane", tags=["plane"])
 
@@ -28,7 +28,7 @@ def plane_db_path() -> Path:
 
 def _conn(path: Annotated[Path, Depends(plane_db_path)]) -> Iterator[sqlite3.Connection]:
     # Reading never creates the store: before the first collect every list is just empty.
-    conn = connect(path if path.exists() else ":memory:")
+    conn = connect_readonly(path if path.exists() else ":memory:")
     try:
         yield conn
     finally:

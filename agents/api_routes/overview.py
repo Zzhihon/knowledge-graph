@@ -177,11 +177,11 @@ def _plane_config(vault: Path) -> dict[str, Any]:
 
 def plane_health(db: Path, vault: Path, now: int) -> list[dict[str, Any]]:
     """Egress, key local services and the index. The first two come from the state store."""
-    from kg.plane.store import connect, list_resources, list_signals
+    from kg.plane.store import connect_readonly, list_resources, list_signals
 
     cfg = _plane_config(vault)
     key = [str(p) for p in cfg.get("key_services") or []]
-    conn = connect(db if db.exists() else ":memory:")
+    conn = connect_readonly(db if db.exists() else ":memory:")
     try:
         egress = list_resources(conn, kind="egress")
         services = list_resources(conn, kind="service")
@@ -467,9 +467,9 @@ def overview(
     incidents: list[dict[str, Any]] | None = None
     incident_error: str | None = None
     try:
-        from kg.plane.store import connect, list_incidents
+        from kg.plane.store import connect_readonly, list_incidents
 
-        conn = connect(db if db.exists() else ":memory:")
+        conn = connect_readonly(db if db.exists() else ":memory:")
         try:
             incidents = list_incidents(conn, open_only=True, limit=200)
         finally:
