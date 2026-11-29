@@ -63,6 +63,7 @@ from kg.memory.store import (
     append_event,
     connect_ro,
     connect_rw,
+    count_independent_sources,
     fetch_origins,
     fetch_origins_map,
     memory_db_path,
@@ -70,6 +71,7 @@ from kg.memory.store import (
     row_to_memory,
     row_to_tombstone,
     transaction,
+    verify_lease,
 )
 from kg.plane.redact import _BEARER, _KEY_VALUE, _URL
 from kg.plane.sensitive import _random_looking
@@ -315,7 +317,8 @@ def _request_hash(payload: dict[str, Any]) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _build_fts_query(query: str) -> str:
+def extract_query_terms(query: str) -> list[str]:
+    """Tokenize a query with Chinese jieba segmentation plus normalized ASCII terms."""
     terms = tokenize(query)
     seen = set(terms)
     for m in _ASCII_TOKEN_RE.finditer(query.lower()):
@@ -325,10 +328,19 @@ def _build_fts_query(query: str) -> str:
             terms.append(term)
     if not terms:
         terms = [t for t in query.strip().split() if t]
+    return terms
+
+
+def build_fts_query(query: str) -> str:
+    """Build a safe quoted FTS5 OR-query from a raw user query string."""
+    terms = extract_query_terms(query)
     if not terms:
         return ""
     quoted = ['"' + term.replace('"', '""') + '"' for term in terms]
     return " OR ".join(quoted)
+
+
+_build_fts_query = build_fts_query
 
 
 def _render_l0_text(
@@ -479,7 +491,39 @@ class MemoryService:
                 ),
             )
 
-    def _write_item(
+    def _attach_unique_origins(
+        self,
+        conn: sqlite3.Connection,
+        memory_id: str,
+        lineage_id: str,
+        origins: Iterable[OriginRecord],
+        now: int,
+    ) -> int:
+        rows = conn.execute(
+            """
+            SELECT mo.source, mo.session_id, mo.locator, mo.role
+            FROM memory_origin mo
+            JOIN memory_item mi ON mo.memory_id = mi.id
+            WHERE mi.lineage_id = ?
+            """,
+            (lineage_id,),
+        ).fetchall()
+        existing_keys = {
+            (str(r["source"]), str(r["session_id"]), str(r["locator"]), str(r["role"]))
+            for r in rows
+        }
+        to_insert: list[OriginRecord] = []
+        for origin in origins:
+            key = (origin.source, origin.session_id, origin.locator, origin.role)
+            if key in existing_keys:
+                continue
+            existing_keys.add(key)
+            to_insert.append(origin)
+        if to_insert:
+            self._insert_origins(conn, memory_id, to_insert, now)
+        return len(to_insert)
+
+    def _write_item_with_meta(
         self,
         *,
         op: str,
@@ -501,8 +545,10 @@ class MemoryService:
         origins: Iterable[OriginRecord],
         allow_resurrect: bool,
         dedup_existing: bool,
+        attach_origins_on_dedup: bool,
         actor: str,
-    ) -> tuple[MemoryRecord, bool]:
+        lease: tuple[int, str, int] | None = None,
+    ) -> tuple[MemoryRecord, bool, int, int]:
         cleaned_kind = _validate_kind(kind)
         cleaned_content = _validate_content_text(content)
         self._assert_not_sensitive(cleaned_content)
@@ -545,6 +591,13 @@ class MemoryService:
         blocked_info: tuple[TombstoneRecord, str] | None = None
         try:
             with transaction(conn):
+                if lease is not None:
+                    job_id, lease_owner, lease_generation = lease
+                    if not verify_lease(conn, job_id, lease_owner, lease_generation):
+                        raise VersionConflictError(
+                            f"任务 #{job_id} 租约已失效或已被接管，拒绝写入记忆"
+                        )
+
                 if idempotency_key is not None:
                     existing_idem = conn.execute(
                         "SELECT * FROM memory_item WHERE idempotency_key = ?",
@@ -555,13 +608,12 @@ class MemoryService:
                             existing_idem["request_hash"] == req_hash
                             and existing_idem["boundary"] == match.boundary
                         ):
-                            return (
-                                row_to_memory(
-                                    existing_idem,
-                                    origins=fetch_origins(conn, existing_idem["id"]),
-                                ),
-                                False,
+                            rec = row_to_memory(
+                                existing_idem,
+                                origins=fetch_origins(conn, existing_idem["id"]),
                             )
+                            ind_sources = count_independent_sources(conn, rec.lineage_id)
+                            return rec, False, ind_sources, 0
                         raise IdempotencyConflictError(
                             f"幂等键 {idempotency_key!r} 已被不同内容或边界使用"
                         )
@@ -605,9 +657,33 @@ class MemoryService:
                             (match.boundary, canonical_scope, content_sha),
                         ).fetchone()
                         if dup is not None:
+                            dup_id = str(dup["id"])
+                            dup_lineage = str(dup["lineage_id"])
+                            added_origins = 0
+                            if attach_origins_on_dedup and origin_list:
+                                added_origins = self._attach_unique_origins(
+                                    conn, dup_id, dup_lineage, origin_list, now
+                                )
+                            ind_sources = count_independent_sources(conn, dup_lineage)
+                            if added_origins > 0:
+                                append_event(
+                                    conn,
+                                    ts=now,
+                                    actor=actor,
+                                    action=f"{op}_origin_attached",
+                                    memory_id=dup_id,
+                                    lineage_id=dup_lineage,
+                                    boundary=match.boundary,
+                                    detail={
+                                        "origins_added": added_origins,
+                                        "independent_sources": ind_sources,
+                                    },
+                                )
                             return (
-                                row_to_memory(dup, origins=fetch_origins(conn, dup["id"])),
+                                row_to_memory(dup, origins=fetch_origins(conn, dup_id)),
                                 False,
+                                ind_sources,
+                                added_origins,
                             )
 
                     mem_id = _new_id("mem")
@@ -659,8 +735,15 @@ class MemoryService:
                             self.embedding_model if emb_blob is not None else None,
                         ),
                     )
-                    self._insert_origins(conn, mem_id, origin_list, now)
+                    if attach_origins_on_dedup:
+                        added_origins = self._attach_unique_origins(
+                            conn, mem_id, lineage_id, origin_list, now
+                        )
+                    else:
+                        self._insert_origins(conn, mem_id, origin_list, now)
+                        added_origins = len(origin_list)
 
+                    ind_sources = count_independent_sources(conn, lineage_id)
                     detail: dict[str, Any] = {
                         "kind": cleaned_kind,
                         "scope": canonical_scope,
@@ -668,6 +751,8 @@ class MemoryService:
                         "tier": tier,
                         "source_kind": source_kind,
                     }
+                    if attach_origins_on_dedup:
+                        detail["independent_sources"] = ind_sources
                     if tomb_hit is not None and allow_resurrect:
                         detail["resurrected_over_tombstone"] = tomb_hit[0].id
                     append_event(
@@ -684,7 +769,12 @@ class MemoryService:
                     row = conn.execute(
                         "SELECT * FROM memory_item WHERE id = ?", (mem_id,)
                     ).fetchone()
-                    return row_to_memory(row, origins=fetch_origins(conn, mem_id)), True
+                    return (
+                        row_to_memory(row, origins=fetch_origins(conn, mem_id)),
+                        True,
+                        ind_sources,
+                        added_origins,
+                    )
 
             if blocked_info is not None:
                 tomb, match_type = blocked_info
@@ -696,6 +786,55 @@ class MemoryService:
             raise AssertionError("unreachable")
         finally:
             conn.close()
+
+    def _write_item(
+        self,
+        *,
+        op: str,
+        content: str,
+        kind: str,
+        cwd: Path | str | None,
+        boundary: str | None,
+        scope: str | None,
+        canonical_key: str | None,
+        source_kind: str,
+        status: str,
+        tier: str,
+        pinned: bool,
+        evidence_ref: str | None,
+        valid_from: str | None,
+        valid_until: str | None,
+        review_after: Any,
+        idempotency_key: str | None,
+        origins: Iterable[OriginRecord],
+        allow_resurrect: bool,
+        dedup_existing: bool,
+        actor: str,
+    ) -> tuple[MemoryRecord, bool]:
+        record, created, _, _ = self._write_item_with_meta(
+            op=op,
+            content=content,
+            kind=kind,
+            cwd=cwd,
+            boundary=boundary,
+            scope=scope,
+            canonical_key=canonical_key,
+            source_kind=source_kind,
+            status=status,
+            tier=tier,
+            pinned=pinned,
+            evidence_ref=evidence_ref,
+            valid_from=valid_from,
+            valid_until=valid_until,
+            review_after=review_after,
+            idempotency_key=idempotency_key,
+            origins=origins,
+            allow_resurrect=allow_resurrect,
+            dedup_existing=dedup_existing,
+            attach_origins_on_dedup=False,
+            actor=actor,
+        )
+        return record, created
 
     # ── Human-trusted CLI write operations ────────────────────────────────────────────────────
 
@@ -828,6 +967,88 @@ class MemoryService:
             dedup_existing=True,
             actor=actor,
         )
+
+    def _add_extracted_with_meta(
+        self,
+        content: str,
+        *,
+        kind: MemoryKind,
+        boundary: str | None = None,
+        cwd: Path | str | None = None,
+        scope: str | None = None,
+        canonical_key: str | None = None,
+        evidence_ref: str | None = None,
+        valid_from: str | None = None,
+        valid_until: str | None = None,
+        idempotency_key: str | None = None,
+        origins: Iterable[OriginRecord] = (),
+        actor: str = "extractor",
+        lease: tuple[int, str, int] | None = None,
+    ) -> tuple[MemoryRecord, bool, int, int]:
+        return self._write_item_with_meta(
+            op="extract",
+            content=content,
+            kind=kind,
+            cwd=cwd,
+            boundary=boundary,
+            scope=scope,
+            canonical_key=canonical_key,
+            source_kind="extracted",
+            status="candidate",
+            tier="L1",
+            pinned=False,
+            evidence_ref=evidence_ref,
+            valid_from=valid_from,
+            valid_until=valid_until,
+            review_after=_UNSET,
+            idempotency_key=idempotency_key,
+            origins=origins,
+            allow_resurrect=False,
+            dedup_existing=True,
+            attach_origins_on_dedup=True,
+            actor=actor,
+            lease=lease,
+        )
+
+    def add_extracted(
+        self,
+        content: str,
+        *,
+        kind: MemoryKind,
+        boundary: str | None = None,
+        cwd: Path | str | None = None,
+        scope: str | None = None,
+        canonical_key: str | None = None,
+        evidence_ref: str | None = None,
+        valid_from: str | None = None,
+        valid_until: str | None = None,
+        idempotency_key: str | None = None,
+        origins: Iterable[OriginRecord] = (),
+        actor: str = "extractor",
+        lease: tuple[int, str, int] | None = None,
+    ) -> tuple[MemoryRecord, bool, int]:
+        """Shadow extractor write (`source_kind='extracted'`, `status='candidate'`, `tier='L1'`).
+
+        Deduplicates against existing candidate/active memories in `(boundary, scope)` by
+        `content_sha`, attaching new origins to the existing lineage without duplicating the item.
+        Returns `(record, created, independent_sources_count)`.
+        """
+        record, created, independent_sources, _ = self._add_extracted_with_meta(
+            content,
+            kind=kind,
+            boundary=boundary,
+            cwd=cwd,
+            scope=scope,
+            canonical_key=canonical_key,
+            evidence_ref=evidence_ref,
+            valid_from=valid_from,
+            valid_until=valid_until,
+            idempotency_key=idempotency_key,
+            origins=origins,
+            actor=actor,
+            lease=lease,
+        )
+        return record, created, independent_sources
 
     def confirm(
         self,
