@@ -1,4 +1,4 @@
-"""Incrementally read allowed Claude Code / Codex sessions into budgeted batches.
+"""Incrementally read allowed Claude Code / Codex / AGY sessions into budgeted batches.
 
 State lives under `<vault>/.kg/capture/` (gitignored):
 
@@ -15,24 +15,52 @@ batches without one count as pending.
 from __future__ import annotations
 
 import json
+import logging
 import os
+import sqlite3
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo
 
 import yaml
 
 from kg.capture.sessions import HEARTBEAT, Block, SessionInfo, iter_blocks
 
+if TYPE_CHECKING:
+    from kg.mcp.scrub import Scrubber
+
+logger = logging.getLogger(__name__)
+
 TZ = ZoneInfo("Asia/Shanghai")
 HOME = Path.home()
 RESULT_FILE = "result.md"
 
-_EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"}
-_SHELL_TOOLS = {"Bash", "exec", "exec_command", "shell", "local_shell"}
-_LOOKUP_TOOLS = {"WebSearch", "WebFetch", "web_search", "Grep"}
+_EDIT_TOOLS = {
+    "Edit",
+    "Write",
+    "MultiEdit",
+    "NotebookEdit",
+    "apply_patch",
+    "edit_file",
+    "write_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+}
+_SHELL_TOOLS = {"Bash", "exec", "exec_command", "shell", "local_shell", "run_command"}
+_LOOKUP_TOOLS = {
+    "WebSearch",
+    "WebFetch",
+    "web_search",
+    "Grep",
+    "search_web",
+    "read_file",
+    "grep_search",
+    "find_by_name",
+}
 _PROGRESS_LIMIT = 300  # assistant notes before the reply that closes an exchange
 _ERRORS_PER_TURN = 3
 
@@ -229,16 +257,152 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit].rstrip() + " …"
 
 
+@dataclass(frozen=True)
+class AgyMeta:
+    """Read-only metadata from Antigravity's `conversation_summaries.db`."""
+
+    conversation_id: str
+    cwd: str
+    is_subagent: bool
+
+
+def _vault_for(config: CaptureConfig) -> Path:
+    return config.root.parents[1] if len(config.root.parents) > 1 else config.root
+
+
+def _scrubber_for(config: CaptureConfig) -> Scrubber:
+    from kg.mcp.scrub import scrubber_for
+
+    return scrubber_for(_vault_for(config))
+
+
+def _agy_paths(folder: Path) -> tuple[Path, Path]:
+    """Resolve `(brain_dir, summaries_db)` whether `folder` is `.../brain` or its parent."""
+    brain_child = folder / "brain"
+    if brain_child.is_dir():
+        return brain_child, folder / "conversation_summaries.db"
+    if folder.name == "brain":
+        return folder, folder.parent / "conversation_summaries.db"
+    direct_db = folder / "conversation_summaries.db"
+    if direct_db.is_file():
+        return folder, direct_db
+    return folder, folder.parent / "conversation_summaries.db"
+
+
+def _agy_conversation_id(file: Path) -> str:
+    """Derive `<conversation_id>` from `<conv>/.system_generated/logs/transcript.jsonl`."""
+    if (
+        len(file.parents) >= 3
+        and file.parent.name == "logs"
+        and file.parents[1].name == ".system_generated"
+    ):
+        return file.parents[2].name
+    return ""
+
+
+def _extract_local_path(item: str) -> str:
+    text = item.strip()
+    if not text:
+        return ""
+    parts = urlsplit(text)
+    if parts.scheme == "file":
+        if parts.netloc and parts.netloc != "localhost":
+            return ""
+        return unquote(parts.path)
+    if not parts.scheme and not text.startswith(("[", "{")):
+        return text
+    return ""
+
+
+def _parse_agy_workspace(raw: Any) -> str:
+    if not raw:
+        return ""
+    candidates: list[str] = []
+    if isinstance(raw, list):
+        candidates = [item for item in raw if isinstance(item, str)]
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return ""
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            candidates = [text]
+        else:
+            if isinstance(parsed, list):
+                candidates = [item for item in parsed if isinstance(item, str)]
+            elif isinstance(parsed, str):
+                candidates = [parsed]
+    for candidate in candidates:
+        local = _extract_local_path(candidate)
+        if local:
+            return local
+    return ""
+
+
+def _to_int(value: Any) -> int:
+    try:
+        return int(value) if value is not None else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def _load_agy_metadata(folder: Path) -> dict[str, AgyMeta]:
+    """Load AGY conversation workspaces and subagent markers strictly read-only."""
+    _, db_path = _agy_paths(folder)
+    if not db_path.is_file():
+        return {}
+    uri = f"{db_path.resolve().as_uri()}?mode=ro"
+    try:
+        with closing(sqlite3.connect(uri, uri=True)) as conn:
+            conn.execute("PRAGMA query_only = ON")
+            parent_ids: set[str] = set()
+            try:
+                for (cid,) in conn.execute("SELECT conversation_id FROM conversation_parents"):
+                    if cid:
+                        parent_ids.add(str(cid))
+            except sqlite3.OperationalError:
+                pass
+            rows = conn.execute(
+                "SELECT conversation_id, workspace_uris, parent_conversation_id, nesting_depth "
+                "FROM conversation_summaries"
+            ).fetchall()
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        logger.warning("读取 AGY 会话元数据失败（%s）：%s", db_path, exc)
+        return {}
+
+    metadata: dict[str, AgyMeta] = {}
+    for conv_id, workspace_uris, parent_conv_id, nesting_depth in rows:
+        if not conv_id:
+            continue
+        cid = str(conv_id)
+        is_subagent = (
+            bool(str(parent_conv_id or "").strip())
+            or _to_int(nesting_depth) > 0
+            or cid in parent_ids
+        )
+        metadata[cid] = AgyMeta(
+            conversation_id=cid,
+            cwd=_parse_agy_workspace(workspace_uris),
+            is_subagent=is_subagent,
+        )
+    for cid in parent_ids:
+        if cid not in metadata:
+            metadata[cid] = AgyMeta(conversation_id=cid, cwd="", is_subagent=True)
+    return metadata
+
+
 def _read_part(
     source: str, file: Path, state: FileState, config: CaptureConfig, room: int
 ) -> tuple[Part | None, FileState]:
     """Read whole exchanges of one session until `room` characters; returns the moved cursor."""
     size = file.stat().st_size
-    start = state.offset if state.offset <= size else 0
+    shrank = state.offset > size
+    start = 0 if shrank else state.offset
     with file.open("rb") as handle:
         handle.seek(start)
         data = handle.read()
-    info = state.info(source) if start else SessionInfo(source)
+    info = SessionInfo(source) if (shrank and source != "agy") else state.info(source)
     turns: list[str] = []
     stamps: list[str] = []
     length = user_chars = 0
@@ -383,7 +547,14 @@ def _candidates(config: CaptureConfig, states: dict[str, FileState], now: float)
     for source, folder in config.sources.items():
         if not folder.is_dir():
             continue
-        for file in folder.rglob("*.jsonl"):
+        if source == "agy":
+            scan_root, _ = _agy_paths(folder)
+            files = scan_root.glob("*/.system_generated/logs/transcript.jsonl")
+        else:
+            files = folder.rglob("*.jsonl")
+        for file in files:
+            if not file.is_file():
+                continue
             if source == "claude" and "subagents" in file.parts:
                 continue
             stat = file.stat()
@@ -397,7 +568,8 @@ def _candidates(config: CaptureConfig, states: dict[str, FileState], now: float)
 
 
 def _source_of(file: Path, config: CaptureConfig) -> str:
-    return next(name for name, folder in config.sources.items() if folder in file.parents)
+    matches = [(name, folder) for name, folder in config.sources.items() if folder in file.parents]
+    return max(matches, key=lambda item: len(item[1].parts))[0]
 
 
 def scan(
@@ -412,18 +584,37 @@ def scan(
     budget = config.budget
     room = budget.max_chars_per_batch
     moved: dict[str, FileState] = {}
+    agy_meta = _load_agy_metadata(config.sources["agy"]) if "agy" in config.sources else {}
+    scrubber = _scrubber_for(config)
     candidates = _candidates(config, states, moment.timestamp())
     for index, file in enumerate(candidates):
         if room <= 0 or len(result.parts) >= budget.max_sessions_per_batch:
             result.remaining = len(candidates) - index
             break
+        source = _source_of(file, config)
         key = str(file)
         state = states.get(key, FileState())
+        if source == "agy":
+            conv_id = state.session_id or _agy_conversation_id(file)
+            meta = agy_meta.get(conv_id)
+            if meta is not None and meta.is_subagent:
+                seed = FileState(
+                    state.offset, conv_id, meta.cwd or state.cwd, state.branch, state.skip
+                )
+                moved[key] = _mark_skipped(file, seed, "subagent", result)
+                continue
+            cwd = (meta.cwd if meta is not None and meta.cwd else "") or state.cwd
+            if not cwd:
+                seed = FileState(state.offset, conv_id, "", state.branch, state.skip)
+                moved[key] = _mark_skipped(file, seed, "no-workspace", result)
+                continue
+            state = FileState(state.offset, conv_id, cwd, state.branch, state.skip)
         if state.cwd and not project_for(state.cwd, config):
             moved[key] = _mark_skipped(file, state, "not-allowed", result)
             continue
-        part, cursor = _read_part(_source_of(file, config), file, state, config,
-                                  min(room, budget.max_chars_per_session))
+        part, cursor = _read_part(
+            source, file, state, config, min(room, budget.max_chars_per_session)
+        )
         if cursor.skip:
             moved[key] = _mark_skipped(file, cursor, cursor.skip, result)
             continue
@@ -438,6 +629,7 @@ def scan(
         if whole and part.user_chars < budget.min_user_chars:
             moved[key] = _mark_skipped(file, cursor, "too-short", result)
             continue
+        part.text = scrubber.text(part.text)
         result.parts.append(part)
         moved[key] = cursor
         room -= len(part.text)
@@ -445,7 +637,7 @@ def scan(
         return result
     if result.parts:
         result.batch_id = moment.strftime("%Y%m%d-%H%M%S")
-        _write_batch(config, result.batch_id, result.parts, moment)
+        _write_batch(config, result.batch_id, result.parts, moment, scrubber=scrubber)
     states.update(moved)
     if moved:
         config.root.mkdir(parents=True, exist_ok=True)
@@ -460,13 +652,23 @@ def _mark_skipped(file: Path, cursor: FileState, reason: str, result: ScanResult
                      reason)
 
 
-def _write_batch(config: CaptureConfig, batch_id: str, parts: list[Part], now: datetime) -> None:
+def _write_batch(
+    config: CaptureConfig,
+    batch_id: str,
+    parts: list[Part],
+    now: datetime,
+    *,
+    scrubber: Scrubber | None = None,
+) -> None:
     folder = config.inbox / batch_id
     tmp = config.inbox / f".{batch_id}.tmp"
     tmp.mkdir(parents=True, exist_ok=True)
+    active_scrubber = scrubber or _scrubber_for(config)
     entries = []
     for number, part in enumerate(parts, start=1):
         name = f"{number:02d}-{part.source}-{part.info.session_id[:8] or 'unknown'}.md"
+        clean_text = active_scrubber.text(part.text)
+        part.text = clean_text
         header = {
             "source": part.source,
             "session": part.info.session_id,
@@ -479,8 +681,8 @@ def _write_batch(config: CaptureConfig, batch_id: str, parts: list[Part], now: d
             "bytes": f"{part.start}-{part.end}",
         }
         body = "---\n" + yaml.safe_dump(header, allow_unicode=True, sort_keys=False) + "---\n\n"
-        (tmp / name).write_text(body + part.text + "\n", encoding="utf-8")
-        entries.append({**header, "digest": name, "chars": len(part.text)})
+        (tmp / name).write_text(body + clean_text + "\n", encoding="utf-8")
+        entries.append({**header, "digest": name, "chars": len(clean_text)})
     manifest = {"batch": batch_id, "created": now.isoformat(timespec="seconds"), "parts": entries}
     (tmp / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1),
                                        encoding="utf-8")

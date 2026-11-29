@@ -1,6 +1,6 @@
 # 自动沉淀与每日日报
 
-不用再在会话里手动敲 `/sc:kg`：每晚把 Claude Code 和 Codex 的会话读一遍，整理进知识库，早上出一份精简日报。调度交给 [agent-autoloop](https://github.com/KKKKhazix/agent-autoloop)，读会话和收资料是固定脚本、不花 Token，只有整理和写日报两步调用模型。
+不用再在会话里手动敲 `/sc:kg`：每晚把 Claude Code、Codex 和 Antigravity (AGY) 的会话读一遍，整理进知识库，早上出一份精简日报。调度交给 [agent-autoloop](https://github.com/KKKKhazix/agent-autoloop)，读会话和收资料是固定脚本、不花 Token，只有整理和写日报两步调用模型。
 
 ```
 02:30  kg capture scan --autoloop   读会话 → .kg/capture/inbox/<批次>/   ──capture.ready──▶  Claude + kg-distill  → 写入各板块，result.md 结案
@@ -11,11 +11,13 @@
 
 ## 读会话：`kg capture scan`
 
-- **只读白名单。** 会话的 cwd 落在 `.kg/capture/config.yaml` 的 `allow` 里、且不在 `deny` 里才读（模板见 `capture.yaml.example`）。
+- **只读白名单。** 会话的 cwd 落在 `.kg/capture/config.yaml` 的 `allow` 里、且不在 `deny` 里才读（模板见 `capture.yaml.example`）。未知的 `sources` 类型会直接报错（fail-closed），避免静默错解析。
+- **Antigravity (AGY) 支持。** 在 `sources:` 下配置 `agy: ~/.gemini/antigravity-cli/brain`（或指向其父目录 `~/.gemini/antigravity-cli`）即可开启。扫描器只读取 `*/.system_generated/logs/transcript.jsonl`，显式忽略 `transcript_full.jsonl` 及其他 `.jsonl`；通过只读 SQLite URI（`?mode=ro` + `PRAGMA query_only = ON`）读取 `conversation_summaries.db` 获取 `workspace_uris` 和子会话关系，在读取正文前就完成白名单与子会话判定。数据库缺失或无法解析出工作目录时，按 fail-closed 标记为 `no-workspace` 跳过，绝不猜测放行。
 - **自动跳过的会话：**
   - Claude 子 agent（`subagents/`）和无头运行（`entrypoint: sdk-cli`）
   - Codex 子线程
   - Codex 从 Claude 导入的副本
+  - Antigravity (AGY) 子会话（`parent_conversation_id`、`nesting_depth > 0` 或 `conversation_parents` 命中）、无工作目录会话（`no-workspace`）以及 cospan 委派子会话（含 `[cospan delegation context]`）
   - agent-autoloop 自己派的活
   - 用户只说了一两句的新会话
 - **压缩。** 摘录只保留四样东西：
@@ -25,6 +27,8 @@
   - 一行操作摘要（改了哪些文件、跑了几条命令）
 
   定时心跳触发的自动化运行只留一行。实测 14 天的会话从约 2400 万字压到约 105 万字。
+- **`<kg-brief>` 剥离（防回声环）。** 解析 Claude、Codex、AGY 三个来源的用户与助手文本时，统一剥离会话启动时注入的 `<kg-brief ...>...</kg-brief>` L0 快照，防止召回的记忆再次被蒸馏进知识库或候选记忆。
+- **采集期确定性脱敏。** 写入 `.kg/capture/inbox/<批次>/*.md` 摘录前，统一通过 `kg.mcp.scrub.scrubber_for(vault)` 对摘录正文执行确定性脱敏，掩盖密钥（`sk-...`、`ghp_...` 等）、Bearer 凭据、密码键值、非回环 IPv4、内网域名及本机用户目录前缀，避免原始凭据落盘到待整理批次。
 - **限量。** `budget` 控制每批多少字、单个会话一批读多少字。读不完的会话下一批从断点接着读。没整理完的批次达到 `max_pending_batches` 时停止读新的，订阅额度不会被积压的批次一次用光。
 - **积压恢复。** `kg capture scan --autoloop` 在积压达到上限时，只处理最早的待整理批次。默认距上次派发至少 30 分钟才可重派，总计最多派发 3 次（包含首次）；仍未完成则写入失败结案并由日报收集，后续扫描可继续读新批次。派发记录保存在批次目录的 `dispatch.json`；可在 `budget` 中覆盖 `retry_cooldown_minutes` 和 `max_dispatch_attempts`。`--dry-run` 只预览，不写入。
 - **断点续读。** `state.json` 按文件记录读到的字节位置。只有整批写完，才会移动进度。写到一半的行（会话还开着）留到下次再读。

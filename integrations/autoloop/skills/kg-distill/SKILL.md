@@ -1,6 +1,6 @@
 ---
 name: kg-distill
-description: 把 kg capture 读好的一批 Claude Code / Codex 会话摘录，整理进知识库的项目、通识、经验、实验四个板块：先查重再写，冲突才问人，最后写 result.md 结案。agent-autoloop 的 capture.ready 事件触发。
+description: 把 kg capture 读好的一批 Claude Code / Codex / Antigravity (AGY) 会话摘录，整理进知识库的项目、通识、经验、实验四个板块，并可附带输出影子结构化候选提案（proposals.json）：先查重再写，冲突才问人，最后写 result.md 结案。agent-autoloop 的 capture.ready 事件触发。
 ---
 
 # 整理一批会话进知识库
@@ -57,6 +57,45 @@ description: 把 kg capture 读好的一批 Claude Code / Codex 会话摘录，�
 - 会话里出现了像项目方向的决定，但本人没明确拍板（比如 Agent 建议换技术栈、本人没回应）。
 
 问题里写清两边的说法和出处，选项给"按新的改""保留旧的""两条都留"。其余情况自己判断，不问。
+
+## 影子结构化提案（可选：`proposals.json`）
+
+在保留现有 Markdown 板块写入与 `result.md` 结案（100% 兼容 `kg-daily`）的前提下，如果本批摘录里出现了稳定、可复用的**原子记忆候选**（本人明确偏好、跨会话约定或已证实的关键事实），可以在结案前额外写入 `.kg/capture/inbox/<批次>/proposals.json`。
+
+- **边界与权限红线：**
+  - `kg-distill` **绝对不要直接修改 `memory.db`**，也不要自行激活记忆。
+  - `proposals.json` 只作为影子提案文件，后续由受信任的 `kg memory ingest-proposals` 校验敏感信息、信任边界与墓碑记录后，统一以 `status: "candidate"` 写入审核队列，绝不自动激活（never auto-activating）。
+- **单条约束：**
+  - `kind` 仅限 `"preference"`、`"rule"`、`"fact"` 三类；
+  - `content` 为单条自包含的原子陈述，不超过 **600 字**，不含任何密钥、token、内网 IP 或原始凭据；
+  - `origins` 必须注明出处（`source` 为 `"claude"` / `"codex"` / `"agy"`、`session_id`、`locator`、`role` 明确区分 `"user"` 与 `"assistant"`）；仅本人明确表达或已验证的结果才适合提炼，Agent 未证实的推测不写入。
+- **格式示例：**
+
+```json
+{
+  "batch": "<批次>",
+  "proposals": [
+    {
+      "kind": "rule",
+      "content": "重负载测试或 Docker 构建优先卸载到远端测试机执行。",
+      "scope": "global",
+      "cwd": "<来自 manifest 的项目 cwd，可选>",
+      "canonical_key": "ops.remote_heavy_tests",
+      "evidence_ref": "10-Experience/xp-20261104-remote-tests.md",
+      "origins": [
+        {
+          "source": "agy",
+          "session_id": "conv-1234abcd",
+          "locator": "01-agy-conv-123.md",
+          "role": "user"
+        }
+      ]
+    }
+  ]
+}
+```
+
+如果本批没有适合沉淀为原子记忆的候选，跳过写入 `proposals.json` 或写 `"proposals": []` 即可，不影响 `result.md` 结案。
 
 ## 结案
 
