@@ -43,7 +43,7 @@ from kg.plane.rules import Verdict, rule
 from kg.plane.store import Resource, Signal
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
     from pathlib import Path
 
 SOURCE = "remote"
@@ -67,14 +67,37 @@ FARES_SQL = (
     f"WHERE rn = 1 ORDER BY from_city, to_city, depart_date, ret_date LIMIT {FARES_LIMIT}"
 )
 # Route list with thresholds, read on the remote by the app's own Python so the rest of its
-# config (bot tokens, API keys) never leaves the machine: only these keys are printed.
+# config (bot tokens, API keys) never leaves the machine: only these keys are printed. Buy links
+# come from the app's own `core.channel_links.buy_links` when it has one (the same result pages
+# its crawlers read), so kg keeps no copy of any channel's URL format; without it, no links.
 ROUTES_PY = (
-    "import sys, json, yaml\n"
-    "c = yaml.safe_load(open(sys.argv[1], encoding='utf-8')) or {}\n"
+    "import os, sys, json, yaml\n"
+    "cfg = os.path.abspath(sys.argv[1])\n"
+    "sys.path.insert(0, os.path.dirname(cfg))\n"
+    "try:\n"
+    "    from core.channel_links import buy_links\n"
+    "except Exception:\n"
+    "    buy_links = None\n"
+    "c = yaml.safe_load(open(cfg, encoding='utf-8')) or {}\n"
     "keys = ('from', 'to', 'from_name', 'to_name', 'dates', 'ret_dates', 'alert_direct')\n"
-    "print(json.dumps([{k: r.get(k) for k in keys} for u in c.get('users') or []\n"
-    "                  for r in u.get('routes') or [] if isinstance(r, dict)],"
-    " ensure_ascii=False))\n"
+    "out = []\n"
+    "for u in c.get('users') or []:\n"
+    "    for r in u.get('routes') or []:\n"
+    "        if not isinstance(r, dict):\n"
+    "            continue\n"
+    "        row = {k: r.get(k) for k in keys}\n"
+    "        links = {}\n"
+    "        for d in (r.get('dates') or []) if buy_links else []:\n"
+    "            for rd in (r.get('ret_dates') or ['']):\n"
+    "                try:\n"
+    "                    links[d + '|' + rd] = buy_links(\n"
+    "                        r.get('from'), r.get('to'), d, rd,\n"
+    "                        r.get('from_name', ''), r.get('to_name', ''))\n"
+    "                except Exception:\n"
+    "                    pass\n"
+    "        row['links'] = links\n"
+    "        out.append(row)\n"
+    "print(json.dumps(out, ensure_ascii=False))\n"
 )
 
 
@@ -277,6 +300,19 @@ def parse_fares(body: str) -> tuple[list[dict[str, Any]], str | None]:
     return [{k: r.get(k) for k in keep} for r in rows if isinstance(r, dict)], None
 
 
+def _links(raw: Any) -> dict[str, list[dict[str, str]]]:
+    """{"出发日|返程日": [{plat, name, url}]}; only https links survive."""
+    out: dict[str, list[dict[str, str]]] = {}
+    for key, items in (raw.items() if isinstance(raw, dict) else []):
+        keep = [{"plat": str(x.get("plat", "")), "name": str(x.get("name", "")),
+                 "url": str(x["url"])}
+                for x in items if isinstance(x, dict)
+                and str(x.get("url", "")).startswith("https://")] if isinstance(items, list) else []
+        if keep:
+            out[str(key)] = keep
+    return out
+
+
 def parse_routes(body: str) -> tuple[list[dict[str, Any]], str | None]:
     """Routes and their direct-flight threshold (每人含税心理价, 0 = none)."""
     if not body:
@@ -298,7 +334,7 @@ def parse_routes(body: str) -> tuple[list[dict[str, Any]], str | None]:
                     "to_name": str(r.get("to_name") or r["to"]),
                     "dates": [str(d) for d in r.get("dates") or []],
                     "ret_dates": [str(d) for d in r.get("ret_dates") or []],
-                    "budget": budget})
+                    "budget": budget, "links": _links(r.get("links"))})
     return out, None
 
 
@@ -408,3 +444,48 @@ def fares_block(conn: Any) -> list[dict[str, Any]]:
                         "status": latest[-1].status, "fares": detail.get("fares", []),
                         **({"error": detail["fares_error"]} if "fares_error" in detail else {})})
     return out
+
+
+# ── writing back: the threshold (心理价) of a watched route ──
+
+
+def set_budget(vault: Path | None, service_id: str, budget: float, *, fc: str = "",
+               tc: str = "", depart: str = "", ret: str = "", all_routes: bool = False,
+               run: Callable[..., str] | None = None) -> dict[str, Any]:
+    """Set the direct-flight threshold of one route × date combo (or all routes) on the
+    remote app, through the app's own `python -m core.routes_api budget` so its config is
+    written by its own save path (lock, validation, hot reload). Returns the app's JSON
+    answer: {"ok", "changed"} or {"ok": False, "err"}."""
+    from kg.plane.collectors import run_command
+
+    cfg = load_config(vault)
+    for host in cfg.hosts:
+        for s in host.services:
+            if make_id("service", SOURCE, host.name, s.label) != service_id:
+                continue
+            if not (s.dir and s.routes_python):
+                return {"ok": False, "err": f"{service_id} 没配 dir 和 routes.python，改不了心理价"}
+            args = ["budget", "--budget", f"{float(budget):g}"]
+            if all_routes:
+                args.append("--all")
+            else:
+                args += ["--from", fc, "--to", tc, "--depart", depart]
+                if ret:
+                    args += ["--return", ret]
+            script = (f"cd {_q(s.dir)} && {_q(s.routes_python)} -m core.routes_api "
+                      + " ".join(shlex.quote(a) for a in args))
+            try:
+                text = (run or run_command)(
+                    ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host.ssh,
+                     "/bin/sh -c " + shlex.quote(script)], timeout=SSH_TIMEOUT)
+            except CommandError as exc:
+                return {"ok": False, "err": f"连不上 {host.name}：{exc}"}
+            for line in reversed(text.strip().splitlines()):
+                try:
+                    answer = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(answer, dict):
+                    return answer
+            return {"ok": False, "err": f"远端没有回 JSON：{text.strip()[:200]}"}
+    return {"ok": False, "err": f"remote.yaml 里没有 {service_id}"}

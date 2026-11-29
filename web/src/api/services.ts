@@ -78,6 +78,18 @@ export interface Fare {
   fetched_at: string | null
   gap: number | null
   trend: [number, number][]
+  links: { plat: string; name: string; url: string }[]
+}
+
+// One combo, or every route of the service (all). budget 0 = 取消心理价.
+export interface BudgetReq {
+  service: string
+  budget: number
+  all?: boolean
+  from?: string
+  to?: string
+  depart?: string
+  return?: string | null
 }
 
 export interface ServicesOverview {
@@ -93,8 +105,20 @@ export interface ServicesOverview {
 export interface LogFile { path: string; lines: string[]; error?: string; modified?: number }
 export interface ServiceLog { id: string; files: LogFile[]; redacted: boolean }
 
+// The server answers 4xx/5xx with {detail}; surface it instead of a bare status code.
+async function setBudget(req: BudgetReq): Promise<{ ok: boolean; changed: number; fares: Fare[] }> {
+  const res = await fetch('/api/plane/services/fares/budget', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...req, return: req.return ?? '' }),
+  })
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(typeof body.detail === 'string' ? body.detail : `HTTP ${res.status}`)
+  return body
+}
+
 export const servicesApi = {
   overview: () => get<ServicesOverview>('/plane/services'),
+  setBudget,
   // The server decodes the path segment back, so ids with "@" or "#" in a label survive.
   log: (id: string, lines = 20) => get<ServiceLog>(`/plane/services/${encodeURIComponent(id)}/log`, { lines }),
 }
