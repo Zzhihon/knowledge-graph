@@ -21,7 +21,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from kg.retrieval import corpus
+import numpy as np
+
+from kg.retrieval import corpus, sqlite_store
 from kg.retrieval.errors import (
     EmbeddingError,
     IndexMissingError,
@@ -236,48 +238,89 @@ class Searcher:
                 hint="换回同一个模型，或 kg index rebuild",
             )
         self.reranker = reranker or (Reranker() if rerank else None)
-        self.table = self.index.table()
-        self._table_cols: set[str] = set(self.table.schema.names)
-        base_cols = ["chunk_id", "entry_id", "path", "title", "heading", "type", "domain", "body",
-                     "tokens"]
-        cols = base_cols + [c for c in _V2_ENTRY_COLS if c in self._table_cols]
-        data = self.table.to_arrow().select(cols).to_pylist()
-        self._entry_chunk_count = len(data)
+        self.backend = self.index.resolved_backend(manifest)
         self._known_domains: set[str] = set()
         self.rows: dict[str, dict[str, Any]] = {}
-        for raw in data:
-            row = dict(raw)
-            row["kind"] = "entry"
-            row["status"] = str(row["status"]) if row.get("status") is not None else ""
-            raw_conf = row.get("confidence")
-            row["confidence"] = float(raw_conf) if raw_conf is not None else -1.0
-            row["scope"] = str(row.get("scope") or "personal")
-            row["supersedes"] = str(row["supersedes"]) if row.get("supersedes") is not None else ""
-            row["source_date"] = (
-                str(row["source_date"]) if row.get("source_date") is not None else ""
+        self.table: Any = None
+        self.art_table: Any = None
+        self._table_cols: set[str] = set()
+        self._entry_chunk_ids: list[str] = []
+        self._entry_matrix: np.ndarray = np.empty((0, 0), dtype=np.float32)
+        self._art_chunk_ids: list[str] = []
+        self._art_matrix: np.ndarray = np.empty((0, 0), dtype=np.float32)
+
+        if self.backend == "sqlite":
+            if not self.index.sqlite_path.exists():
+                raise IndexMissingError("检索索引表不存在", hint="运行 kg index rebuild")
+            data, self._entry_chunk_ids, self._entry_matrix = sqlite_store.load_chunks_with_vectors(
+                self.index.sqlite_path
             )
-            row["board_dir"] = str(row.get("board_dir") or row["path"].split("/", 1)[0])
-            for dom in row.get("domain") or ():
-                if dom is not None:
-                    self._known_domains.add(str(dom))
-            self.rows[row["chunk_id"]] = row
-        self.art_table = self.index.artifact_table()
-        if self.art_table is not None and not self.art_table.count_rows():
-            self.art_table = None
-        if self.art_table is not None:
-            acols = ["chunk_id", "entry_id", "path", "title", "heading", "type", "body", "url",
-                     "project", "sensitive"]
-            for r in self.art_table.to_arrow().select(acols).to_pylist():
-                self.rows[r["chunk_id"]] = r | {
-                    "kind": "artifact",
-                    "domain": [],
-                    "status": "",
-                    "confidence": -1.0,
-                    "scope": "personal",
-                    "supersedes": "",
-                    "source_date": "",
-                    "board_dir": "",
-                }
+            if not data:
+                raise IndexMissingError("检索索引表不存在", hint="运行 kg index rebuild")
+            self._entry_chunk_count = len(data)
+            self._table_cols = {
+                "chunk_id", "entry_id", "path", "title", "heading", "type", "domain", "body",
+                "tokens", *_V2_ENTRY_COLS,
+            }
+            for row in data:
+                for dom in row.get("domain") or ():
+                    if dom is not None:
+                        self._known_domains.add(str(dom))
+                self.rows[row["chunk_id"]] = row
+            art_rows, self._art_chunk_ids, self._art_matrix = (
+                sqlite_store.load_artifacts_with_vectors(self.index.sqlite_path)
+            )
+            for row in art_rows:
+                self.rows[row["chunk_id"]] = row
+            self._has_artifacts = bool(art_rows)
+        else:
+            self.table = self.index.table()
+            self._table_cols = set(self.table.schema.names)
+            base_cols = [
+                "chunk_id", "entry_id", "path", "title", "heading", "type", "domain", "body",
+                "tokens",
+            ]
+            cols = base_cols + [c for c in _V2_ENTRY_COLS if c in self._table_cols]
+            data = self.table.to_arrow().select(cols).to_pylist()
+            self._entry_chunk_count = len(data)
+            for raw in data:
+                row = dict(raw)
+                row["kind"] = "entry"
+                row["status"] = str(row["status"]) if row.get("status") is not None else ""
+                raw_conf = row.get("confidence")
+                row["confidence"] = float(raw_conf) if raw_conf is not None else -1.0
+                row["scope"] = str(row.get("scope") or "personal")
+                row["supersedes"] = (
+                    str(row["supersedes"]) if row.get("supersedes") is not None else ""
+                )
+                row["source_date"] = (
+                    str(row["source_date"]) if row.get("source_date") is not None else ""
+                )
+                row["board_dir"] = str(row.get("board_dir") or row["path"].split("/", 1)[0])
+                for dom in row.get("domain") or ():
+                    if dom is not None:
+                        self._known_domains.add(str(dom))
+                self.rows[row["chunk_id"]] = row
+            self.art_table = self.index.artifact_table()
+            if self.art_table is not None and not self.art_table.count_rows():
+                self.art_table = None
+            self._has_artifacts = self.art_table is not None
+            if self.art_table is not None:
+                acols = [
+                    "chunk_id", "entry_id", "path", "title", "heading", "type", "body", "url",
+                    "project", "sensitive",
+                ]
+                for r in self.art_table.to_arrow().select(acols).to_pylist():
+                    self.rows[r["chunk_id"]] = r | {
+                        "kind": "artifact",
+                        "domain": [],
+                        "status": "",
+                        "confidence": -1.0,
+                        "scope": "personal",
+                        "supersedes": "",
+                        "source_date": "",
+                        "board_dir": "",
+                    }
         add_terms(manifest.get("terms", []))
         self._bm25: Any = None
         if bm25 == "bm25s":
@@ -423,6 +466,102 @@ class Searcher:
             res = [r for r in res if self._row_ok(r["chunk_id"], spec, deleted)][:n]
         return res
 
+    def _sqlite_entry_where(
+        self,
+        spec: _FilterSpec | None,
+        deleted: set[str] | None = None,
+    ) -> tuple[str | None, list[Any], bool]:
+        """Build parameterized SQLite pre-filter clauses for `chunks`."""
+        effective = spec or _FilterSpec(include_inactive=True)
+        clauses: list[str] = []
+        params: list[Any] = []
+
+        if effective.statuses is not None:
+            placeholders = ", ".join("?" for _ in effective.statuses)
+            clauses.append(f"lower(c.status) IN ({placeholders})")
+            params.extend(effective.statuses)
+        elif not effective.include_inactive:
+            placeholders = ", ".join("?" for _ in INACTIVE_STATUSES)
+            clauses.append(f"lower(c.status) NOT IN ({placeholders})")
+            params.extend(INACTIVE_STATUSES)
+
+        if effective.scope is not None:
+            clauses.append("lower(c.scope) = ?")
+            params.append(effective.scope)
+
+        if effective.types is not None:
+            placeholders = ", ".join("?" for _ in effective.types)
+            clauses.append(f"lower(c.type) IN ({placeholders})")
+            params.extend(effective.types)
+
+        if effective.dirs is not None:
+            placeholders = ", ".join("?" for _ in effective.dirs)
+            clauses.append(f"c.board_dir IN ({placeholders})")
+            params.extend(effective.dirs)
+
+        if effective.min_confidence is not None:
+            clauses.append("c.confidence >= ?")
+            params.append(effective.min_confidence)
+
+        if effective.domains is not None:
+            want = set(effective.domains)
+            if not any(d.lower() in want for d in self._known_domains):
+                return None, [], True
+            placeholders = ", ".join("?" for _ in effective.domains)
+            clauses.append(
+                f"EXISTS (SELECT 1 FROM json_each(c.domain) WHERE lower(value) IN ({placeholders}))"
+            )
+            params.extend(effective.domains)
+
+        if deleted:
+            del_sorted = sorted(deleted)
+            placeholders = ", ".join("?" for _ in del_sorted)
+            clauses.append(f"c.path NOT IN ({placeholders})")
+            params.extend(del_sorted)
+
+        return (" AND ".join(clauses) if clauses else None), params, False
+
+    def _sqlite_vector_top(
+        self,
+        chunk_ids: list[str],
+        matrix: np.ndarray,
+        q_norm: np.ndarray,
+        n: int,
+        *,
+        spec: _FilterSpec | None = None,
+        deleted: set[str] | None = None,
+    ) -> list[tuple[str, float]]:
+        if not chunk_ids or matrix.size == 0 or n <= 0:
+            return []
+        if matrix.shape[1] != q_norm.shape[0]:
+            return []
+        scores = matrix @ q_norm
+        if spec is not None or deleted:
+            mask = np.fromiter(
+                (self._row_ok(cid, spec, deleted) for cid in chunk_ids),
+                dtype=bool,
+                count=len(chunk_ids),
+            )
+            allowed = int(mask.sum())
+            if allowed == 0:
+                return []
+            scores = np.where(mask, scores, -np.inf)
+            k = min(n, allowed)
+        else:
+            k = min(n, len(chunk_ids))
+
+        if k < len(scores):
+            part = np.argpartition(scores, -k)[-k:]
+            top_idx = part[np.argsort(-scores[part], kind="stable")]
+        else:
+            top_idx = np.argsort(-scores, kind="stable")[:k]
+
+        return [
+            (chunk_ids[int(i)], float(scores[int(i)]))
+            for i in top_idx
+            if np.isfinite(scores[int(i)])
+        ]
+
     def _bm25_list(
         self,
         query: str,
@@ -437,8 +576,6 @@ class Searcher:
         if not toks:
             return []
         if self._bm25 is not None and kinds == ("entry",):
-            import numpy as np
-
             q = [t for t in toks if t in self._bm25.vocab_dict] if hasattr(
                 self._bm25, "vocab_dict") else toks
             if not q:
@@ -464,9 +601,24 @@ class Searcher:
                                                show_progress=False)
             return [(self._bm25_ids[int(d)], float(np.asarray(s)))
                     for d, s in zip(docs[0], scores[0], strict=True) if float(np.asarray(s)) > 0]
+
+        if self.backend == "sqlite":
+            found: list[tuple[str, float]] = []
+            if "entry" in kinds:
+                where_sql, params, impossible = self._sqlite_entry_where(spec, deleted)
+                if not impossible:
+                    found += sqlite_store.bm25_chunks(
+                        self.index.sqlite_path, toks, n, where_sql=where_sql, params=params
+                    )
+            if "artifact" in kinds and self._has_artifacts and (
+                spec is None or self._artifact_allowed(spec)
+            ):
+                found += sqlite_store.bm25_artifacts(self.index.sqlite_path, toks, n)
+            return sorted(found, key=lambda x: -x[1])[:n] if len(kinds) > 1 else found
+
         from lancedb.query import MatchQuery
 
-        found: list[tuple[str, float]] = []
+        found = []
         for table in self._tables(kinds):
             if table is self.table:
                 builder = table.search(MatchQuery(" ".join(toks), "tokens"), query_type="fts")
@@ -492,11 +644,44 @@ class Searcher:
         deleted: set[str] | None = None,
     ) -> list[tuple[str, float]]:
         """(chunk id, cosine similarity), best first, over the tables of `kinds`."""
+        if self.backend == "sqlite":
+            want_entry = "entry" in kinds and bool(self._entry_chunk_ids)
+            want_art = (
+                "artifact" in kinds
+                and self._has_artifacts
+                and (spec is None or self._artifact_allowed(spec))
+            )
+            if not (want_entry or want_art):
+                return []
+            q_vec = np.asarray(self.embedder.query(query), dtype=np.float32).reshape(-1)
+            q_norm_val = float(np.linalg.norm(q_vec))
+            q_norm = q_vec / q_norm_val if q_norm_val > 0.0 else q_vec
+            found: list[tuple[str, float]] = []
+            if want_entry:
+                found += self._sqlite_vector_top(
+                    self._entry_chunk_ids,
+                    self._entry_matrix,
+                    q_norm,
+                    n,
+                    spec=spec,
+                    deleted=deleted,
+                )
+            if want_art:
+                art_limit = max(n, ARTIFACT_VECTOR_POOL)
+                found += self._sqlite_vector_top(
+                    self._art_chunk_ids, self._art_matrix, q_norm, art_limit
+                )
+            return (
+                sorted(found, key=lambda x: -x[1])[:n]
+                if (want_entry and want_art)
+                else found
+            )
+
         tables = self._tables(kinds)
         if not tables:
             return []
         vec = self.embedder.query(query)
-        found: list[tuple[str, float]] = []
+        found = []
         for table in tables:
             if table is self.table:
                 builder = table.search(vec, vector_column_name="vector").metric("cosine")
@@ -575,7 +760,7 @@ class Searcher:
 
         raw_filters = dict(filters or {})
         kinds = self._kinds(raw_filters.pop("kind", None))
-        if kinds == ("artifact",) and self.art_table is None:
+        if kinds == ("artifact",) and not self._has_artifacts:
             raise IndexMissingError("索引里还没有工件",
                                     hint="先运行 kg plane collect artifacts，再 kg index update")
         spec = _parse_filters(raw_filters, include_inactive=include_inactive)

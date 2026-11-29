@@ -486,7 +486,7 @@ class SqliteNumpyVaultIndex:
         embedder: Any | None = None,
     ) -> SqliteNumpyVaultIndex:
         """Materialize a SQLite+numpy index directly from an existing LanceDB `chunks` table."""
-        index = Index(vault, root)
+        index = Index(vault, root, backend="lancedb")
         manifest = index.manifest()
         if manifest is None:
             raise IndexMissingError("检索索引还没建", hint="运行 kg index rebuild")
