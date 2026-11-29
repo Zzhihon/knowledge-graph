@@ -463,3 +463,13 @@ def test_route_links_keep_only_https() -> None:
     assert err is None
     assert rows[0]["links"] == {"2027-03-01|2027-03-08": [
         {"plat": "ctrip", "name": "携程", "url": "https://flights.ctrip.com/x"}]}
+
+
+def test_budget_endpoint_does_not_write_through_request_connection() -> None:
+    """The read endpoints may hand out a read-only connection (`connect_readonly`); the
+    budget endpoint re-collects, so it must open its own writable one, not take `Conn`."""
+    import inspect
+
+    from agents.api_routes.services import post_fare_budget
+    assert list(inspect.signature(post_fare_budget).parameters) == ["body"]
+    assert "connect(plane_db_path())" in inspect.getsource(post_fare_budget)
