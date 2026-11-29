@@ -13,11 +13,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from kg.memory.model import (
+    JOB_STATUSES,
+    JOB_TYPES,
     MAX_CONTENT_CHARS,
     MEMORY_KINDS,
     MEMORY_STATUSES,
@@ -31,6 +34,7 @@ from kg.memory.model import (
     OriginRecord,
     SourceKind,
     TombstoneRecord,
+    VersionConflictError,
 )
 
 if TYPE_CHECKING:
@@ -40,6 +44,8 @@ _KINDS_SQL = ", ".join(f"'{k}'" for k in MEMORY_KINDS)
 _SOURCES_SQL = ", ".join(f"'{s}'" for s in SOURCE_KINDS)
 _STATUSES_SQL = ", ".join(f"'{s}'" for s in MEMORY_STATUSES)
 _TIERS_SQL = ", ".join(f"'{t}'" for t in MEMORY_TIERS)
+_JOB_TYPES_SQL = ", ".join(f"'{t}'" for t in JOB_TYPES)
+_JOB_STATUSES_SQL = ", ".join(f"'{s}'" for s in JOB_STATUSES)
 
 # Each migration is a tuple of standalone SQL statements executed inside a single BEGIN IMMEDIATE.
 _MIGRATIONS: tuple[tuple[str, ...], ...] = (
@@ -160,6 +166,86 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
         """,
         "CREATE INDEX idx_memory_event_ts ON memory_event(ts DESC, id DESC)",
     ),
+    (
+        f"""
+        CREATE TABLE memory_job (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_type TEXT NOT NULL CHECK (job_type IN ({_JOB_TYPES_SQL})),
+            payload TEXT NOT NULL DEFAULT '{{}}',
+            idempotency_key TEXT UNIQUE,
+            status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ({_JOB_STATUSES_SQL})),
+            lease_owner TEXT,
+            lease_generation INTEGER NOT NULL DEFAULT 0,
+            lease_until INTEGER,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            max_attempts INTEGER NOT NULL DEFAULT 3,
+            available_at INTEGER NOT NULL,
+            last_error TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+        """,
+        "CREATE INDEX idx_memory_job_status_available ON memory_job(status, available_at)",
+        "CREATE INDEX idx_memory_job_status_lease ON memory_job(status, lease_until)",
+        """
+        CREATE TABLE session_digest (
+            id TEXT PRIMARY KEY,
+            source TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            boundary TEXT NOT NULL,
+            project TEXT NOT NULL,
+            cwd TEXT NOT NULL DEFAULT '',
+            branch TEXT NOT NULL DEFAULT '',
+            started_at TEXT NOT NULL DEFAULT '',
+            ended_at TEXT NOT NULL DEFAULT '',
+            batch_id TEXT NOT NULL DEFAULT '',
+            digest_path TEXT NOT NULL DEFAULT '',
+            byte_range TEXT NOT NULL DEFAULT '',
+            content TEXT NOT NULL,
+            tokens TEXT NOT NULL DEFAULT '',
+            content_sha TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        )
+        """,
+        "CREATE UNIQUE INDEX idx_session_digest_source_session_range "
+        "ON session_digest(source, session_id, byte_range)",
+        "CREATE INDEX idx_session_digest_boundary_project ON session_digest(boundary, project)",
+        "CREATE INDEX idx_session_digest_session ON session_digest(session_id)",
+        """
+        CREATE VIRTUAL TABLE session_digest_fts USING fts5(
+            tokens,
+            project,
+            source,
+            session_id,
+            content='session_digest',
+            content_rowid='rowid'
+        )
+        """,
+        """
+        CREATE TRIGGER session_digest_ai AFTER INSERT ON session_digest BEGIN
+            INSERT INTO session_digest_fts(rowid, tokens, project, source, session_id)
+            VALUES (new.rowid, new.tokens, new.project, new.source, new.session_id);
+        END
+        """,
+        """
+        CREATE TRIGGER session_digest_ad AFTER DELETE ON session_digest BEGIN
+            INSERT INTO session_digest_fts(
+                session_digest_fts, rowid, tokens, project, source, session_id
+            )
+            VALUES ('delete', old.rowid, old.tokens, old.project, old.source, old.session_id);
+        END
+        """,
+        """
+        CREATE TRIGGER session_digest_au AFTER UPDATE ON session_digest BEGIN
+            INSERT INTO session_digest_fts(
+                session_digest_fts, rowid, tokens, project, source, session_id
+            )
+            VALUES ('delete', old.rowid, old.tokens, old.project, old.source, old.session_id);
+            INSERT INTO session_digest_fts(rowid, tokens, project, source, session_id)
+            VALUES (new.rowid, new.tokens, new.project, new.source, new.session_id);
+        END
+        """,
+    ),
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)
@@ -214,6 +300,23 @@ def migrate(conn: sqlite3.Connection) -> int:
     return SCHEMA_VERSION
 
 
+def _enable_wal(conn: sqlite3.Connection) -> None:
+    """Enable WAL mode safely even when multiple connections open a fresh DB simultaneously."""
+    for attempt in range(50):
+        try:
+            mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+            if mode == "wal":
+                return
+            conn.execute("PRAGMA journal_mode = WAL")
+            return
+        except sqlite3.OperationalError as exc:
+            msg = str(exc).lower()
+            if ("locked" in msg or "busy" in msg) and attempt < 49:
+                time.sleep(0.02)
+                continue
+            raise
+
+
 def connect_rw(path: Path | str) -> sqlite3.Connection:
     """Open (creating if needed) and migrate the memory SQLite store in WAL read-write mode."""
     is_memory = str(path) == ":memory:"
@@ -226,13 +329,17 @@ def connect_rw(path: Path | str) -> sqlite3.Connection:
         timeout=5,
         check_same_thread=False,
     )
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout = 5000")
-    conn.execute("PRAGMA foreign_keys = ON")
-    if not is_memory:
-        conn.execute("PRAGMA journal_mode = WAL")
-        conn.execute("PRAGMA synchronous = NORMAL")
-    migrate(conn)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 5000")
+        conn.execute("PRAGMA foreign_keys = ON")
+        if not is_memory:
+            _enable_wal(conn)
+            conn.execute("PRAGMA synchronous = NORMAL")
+        migrate(conn)
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 
@@ -402,3 +509,317 @@ def append_event(
         ),
     )
     return int(cur.lastrowid or 0)
+
+
+def row_to_job(row: sqlite3.Row) -> dict[str, Any]:
+    """Convert a `memory_job` row into a plain dictionary with decoded JSON payload."""
+    return {
+        "id": int(row["id"]),
+        "job_type": str(row["job_type"]),
+        "payload": json.loads(row["payload"] or "{}"),
+        "idempotency_key": row["idempotency_key"],
+        "status": str(row["status"]),
+        "lease_owner": row["lease_owner"],
+        "lease_generation": int(row["lease_generation"]),
+        "lease_until": int(row["lease_until"]) if row["lease_until"] is not None else None,
+        "attempts": int(row["attempts"]),
+        "max_attempts": int(row["max_attempts"]),
+        "available_at": int(row["available_at"]),
+        "last_error": str(row["last_error"]),
+        "created_at": int(row["created_at"]),
+        "updated_at": int(row["updated_at"]),
+    }
+
+
+def enqueue_job(
+    conn: sqlite3.Connection,
+    *,
+    job_type: str,
+    payload: dict[str, Any] | None = None,
+    idempotency_key: str | None = None,
+    max_attempts: int = 3,
+    available_at: int | None = None,
+    now: int | None = None,
+) -> tuple[int, bool]:
+    """Idempotently enqueue a background memory job.
+
+    Returns `(job_id, created)`. When `idempotency_key` already exists, returns
+    `(existing_job_id, False)` without modifying the existing job.
+    """
+    if job_type not in JOB_TYPES:
+        raise ValueError(f"无效的任务类型：{job_type!r}，仅允许 {', '.join(JOB_TYPES)}")
+    if max_attempts < 1:
+        raise ValueError("max_attempts 必须 >= 1")
+
+    now_ts = int(time.time()) if now is None else int(now)
+    avail_ts = now_ts if available_at is None else int(available_at)
+    payload_json = json.dumps(payload or {}, ensure_ascii=False, sort_keys=True)
+
+    with transaction(conn):
+        if idempotency_key is not None:
+            existing = conn.execute(
+                "SELECT id FROM memory_job WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+            if existing is not None:
+                return int(existing["id"]), False
+
+        cur = conn.execute(
+            """
+            INSERT INTO memory_job (
+                job_type, payload, idempotency_key, status,
+                lease_owner, lease_generation, lease_until,
+                attempts, max_attempts, available_at,
+                last_error, created_at, updated_at
+            ) VALUES (
+                ?, ?, ?, 'queued',
+                NULL, 0, NULL,
+                0, ?, ?,
+                '', ?, ?
+            )
+            """,
+            (
+                job_type,
+                payload_json,
+                idempotency_key,
+                int(max_attempts),
+                avail_ts,
+                now_ts,
+                now_ts,
+            ),
+        )
+        return int(cur.lastrowid or 0), True
+
+
+def lease_next_job(
+    conn: sqlite3.Connection,
+    *,
+    owner: str,
+    lease_seconds: int = 300,
+    now: int | None = None,
+) -> dict[str, Any] | None:
+    """Atomically claim the next ready or expired-lease job inside `BEGIN IMMEDIATE`.
+
+    - Expired leases (`status='leased' AND lease_until < now`) whose `attempts >= max_attempts`
+      are transitioned to `dead_letter` instead of being re-leased.
+    - Claimed jobs increment `lease_generation` and `attempts` for fencing and retry tracking.
+    """
+    cleaned_owner = owner.strip() if isinstance(owner, str) else ""
+    if not cleaned_owner:
+        raise ValueError("lease owner 不能为空")
+    if lease_seconds <= 0:
+        raise ValueError("lease_seconds 必须 > 0")
+
+    now_ts = int(time.time()) if now is None else int(now)
+    lease_until = now_ts + int(lease_seconds)
+
+    with transaction(conn):
+        # Dead-letter expired leases that have already exhausted their max attempts.
+        conn.execute(
+            """
+            UPDATE memory_job
+            SET status = 'dead_letter',
+                lease_owner = NULL,
+                lease_until = NULL,
+                last_error = CASE
+                    WHEN last_error = '' THEN 'lease expired after max attempts'
+                    ELSE last_error
+                END,
+                updated_at = ?
+            WHERE status = 'leased'
+              AND lease_until IS NOT NULL
+              AND lease_until < ?
+              AND attempts >= max_attempts
+            """,
+            (now_ts, now_ts),
+        )
+
+        row = conn.execute(
+            """
+            SELECT * FROM memory_job
+            WHERE (
+                (status = 'queued' AND available_at <= ?)
+                OR (status = 'leased' AND lease_until IS NOT NULL AND lease_until < ?)
+            )
+              AND attempts < max_attempts
+            ORDER BY available_at ASC, id ASC
+            LIMIT 1
+            """,
+            (now_ts, now_ts),
+        ).fetchone()
+        if row is None:
+            return None
+
+        job_id = int(row["id"])
+        old_gen = int(row["lease_generation"])
+        new_gen = old_gen + 1
+        new_attempts = int(row["attempts"]) + 1
+
+        cur = conn.execute(
+            """
+            UPDATE memory_job
+            SET status = 'leased',
+                lease_owner = ?,
+                lease_generation = ?,
+                lease_until = ?,
+                attempts = ?,
+                updated_at = ?
+            WHERE id = ? AND lease_generation = ?
+            """,
+            (cleaned_owner, new_gen, lease_until, new_attempts, now_ts, job_id, old_gen),
+        )
+        if cur.rowcount != 1:
+            return None
+
+        claimed = conn.execute(
+            "SELECT * FROM memory_job WHERE id = ?",
+            (job_id,),
+        ).fetchone()
+        return row_to_job(claimed) if claimed is not None else None
+
+
+def verify_lease(
+    conn: sqlite3.Connection,
+    job_id: int,
+    lease_owner: str,
+    lease_generation: int,
+) -> bool:
+    """Verify inside a transaction that `(job_id, lease_owner, lease_generation)` still holds."""
+    row = conn.execute(
+        """
+        SELECT 1 FROM memory_job
+        WHERE id = ?
+          AND status = 'leased'
+          AND lease_owner = ?
+          AND lease_generation = ?
+        """,
+        (int(job_id), lease_owner, int(lease_generation)),
+    ).fetchone()
+    return row is not None
+
+
+def complete_job(
+    conn: sqlite3.Connection,
+    job_id: int,
+    *,
+    lease_owner: str,
+    lease_generation: int,
+    now: int | None = None,
+) -> None:
+    """Mark a leased job `done` if and only if the caller's lease generation still holds."""
+    now_ts = int(time.time()) if now is None else int(now)
+    with transaction(conn):
+        cur = conn.execute(
+            """
+            UPDATE memory_job
+            SET status = 'done',
+                lease_until = NULL,
+                last_error = '',
+                updated_at = ?
+            WHERE id = ?
+              AND status = 'leased'
+              AND lease_owner = ?
+              AND lease_generation = ?
+            """,
+            (now_ts, int(job_id), lease_owner, int(lease_generation)),
+        )
+        if cur.rowcount != 1:
+            raise VersionConflictError(
+                f"任务 #{job_id} 租约已失效或已被接管"
+                f"（owner={lease_owner!r}, generation={lease_generation}）"
+            )
+
+
+def fail_job(
+    conn: sqlite3.Connection,
+    job_id: int,
+    *,
+    lease_owner: str,
+    lease_generation: int,
+    error: str,
+    backoff_seconds: int = 300,
+    now: int | None = None,
+) -> str:
+    """Record a job failure: re-queue with backoff or transition to `dead_letter`.
+
+    Raises `VersionConflictError` if the caller's lease has been fenced.
+    Returns the resulting job status (`'queued'` or `'dead_letter'`).
+    """
+    now_ts = int(time.time()) if now is None else int(now)
+    err_text = str(error).strip()[:2000]
+    with transaction(conn):
+        row = conn.execute(
+            """
+            SELECT attempts, max_attempts, status, lease_owner, lease_generation
+            FROM memory_job
+            WHERE id = ?
+            """,
+            (int(job_id),),
+        ).fetchone()
+        if (
+            row is None
+            or row["status"] != "leased"
+            or row["lease_owner"] != lease_owner
+            or int(row["lease_generation"]) != int(lease_generation)
+        ):
+            raise VersionConflictError(
+                f"任务 #{job_id} 租约已失效或已被接管，无法回写失败状态"
+                f"（owner={lease_owner!r}, generation={lease_generation}）"
+            )
+
+        if int(row["attempts"]) >= int(row["max_attempts"]):
+            new_status = "dead_letter"
+            next_available = now_ts
+        else:
+            new_status = "queued"
+            next_available = now_ts + max(0, int(backoff_seconds))
+
+        cur = conn.execute(
+            """
+            UPDATE memory_job
+            SET status = ?,
+                lease_owner = NULL,
+                lease_until = NULL,
+                available_at = ?,
+                last_error = ?,
+                updated_at = ?
+            WHERE id = ?
+              AND status = 'leased'
+              AND lease_owner = ?
+              AND lease_generation = ?
+            """,
+            (
+                new_status,
+                next_available,
+                err_text,
+                now_ts,
+                int(job_id),
+                lease_owner,
+                int(lease_generation),
+            ),
+        )
+        if cur.rowcount != 1:
+            raise VersionConflictError(
+                f"任务 #{job_id} 租约状态并发变更（owner={lease_owner!r}, gen={lease_generation}）"
+            )
+        return new_status
+
+
+def count_independent_sources(conn: sqlite3.Connection, lineage_id: str) -> int:
+    """Count distinct non-empty user `session_id`s across all revisions of `lineage_id`.
+
+    Assistant, tool, and system origins contribute 0; a single session split across
+    multiple capture batches counts as 1 independent source.
+    """
+    row = conn.execute(
+        """
+        SELECT COUNT(DISTINCT TRIM(mo.session_id))
+        FROM memory_origin mo
+        JOIN memory_item mi ON mo.memory_id = mi.id
+        WHERE mi.lineage_id = ?
+          AND mo.role = 'user'
+          AND TRIM(mo.session_id) != ''
+        """,
+        (lineage_id,),
+    ).fetchone()
+    return int(row[0]) if row is not None else 0

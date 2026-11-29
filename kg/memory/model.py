@@ -16,6 +16,8 @@ MemoryStatus = Literal[
     "tombstoned",
 ]
 MemoryTier = Literal["L0", "L1"]
+JobType = Literal["ingest_proposals", "index_digests", "flag_stale"]
+JobStatus = Literal["queued", "leased", "done", "dead_letter"]
 
 MEMORY_KINDS: tuple[MemoryKind, ...] = ("preference", "rule", "fact")
 SOURCE_KINDS: tuple[SourceKind, ...] = (
@@ -33,6 +35,8 @@ MEMORY_STATUSES: tuple[MemoryStatus, ...] = (
     "tombstoned",
 )
 MEMORY_TIERS: tuple[MemoryTier, ...] = ("L0", "L1")
+JOB_TYPES: tuple[JobType, ...] = ("ingest_proposals", "index_digests", "flag_stale")
+JOB_STATUSES: tuple[JobStatus, ...] = ("queued", "leased", "done", "dead_letter")
 
 MAX_CONTENT_CHARS = 600
 DEFAULT_REVIEW_DAYS: dict[MemoryKind, int] = {

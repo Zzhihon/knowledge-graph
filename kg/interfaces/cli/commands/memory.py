@@ -26,7 +26,10 @@ from kg.memory.model import (
 from kg.memory.model import (
     MemoryError as MemoryDomainError,
 )
+from kg.memory.proposals import ingest_proposals
 from kg.memory.service import _UNSET, MemoryService
+from kg.memory.sessions_index import index_capture_inbox, search_sessions
+from kg.memory.worker import enqueue_pending_proposals, format_worker_autoloop, run_worker_once
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -40,10 +43,19 @@ def _resolve_vault(vault: Path | None) -> Path:
     return load_config().vault_path.resolve()
 
 
-def _build_service(ctx: click.Context, vault: Path | None, db: Path | None) -> MemoryService:
+def _resolve_vault_and_db(
+    ctx: click.Context,
+    vault: Path | None,
+    db: Path | None,
+) -> tuple[Path, Path | None]:
     obj = ctx.obj if isinstance(ctx.obj, dict) else {}
     resolved_vault = _resolve_vault(vault or obj.get("vault"))
     resolved_db = db or obj.get("db")
+    return resolved_vault, resolved_db
+
+
+def _build_service(ctx: click.Context, vault: Path | None, db: Path | None) -> MemoryService:
+    resolved_vault, resolved_db = _resolve_vault_and_db(ctx, vault, db)
     return MemoryService(resolved_vault, db_path=resolved_db)
 
 
@@ -64,7 +76,7 @@ def _vault_db_options(fn: Callable[..., Any]) -> Callable[..., Any]:
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         try:
             return fn(*args, **kwargs)
-        except (MemoryDomainError, ValueError) as exc:
+        except (MemoryDomainError, ValueError, FileNotFoundError) as exc:
             click.echo(f"错误：{exc}", err=True)
             raise click.exceptions.Exit(1) from exc
 
@@ -686,6 +698,208 @@ def memory_audit(
             f"#{ev.id} ts={ev.ts} actor={ev.actor} action={ev.action} "
             f"boundary={ev.boundary or '-'} memory={ev.memory_id or '-'} {detail}"
         )
+
+
+@memory_group.command(name="ingest-proposals")
+@click.argument("path", type=click.Path(dir_okay=False, path_type=Path))
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    default=False,
+    help="仅校验与预览，不写入数据库",
+)
+@click.option("--json", "as_json", is_flag=True, default=False, help="以 JSON 格式输出")
+@_vault_db_options
+@click.pass_context
+def memory_ingest_proposals(
+    ctx: click.Context,
+    path: Path,
+    dry_run: bool,
+    as_json: bool,
+    vault: Path | None,
+    db: Path | None,
+) -> None:
+    """校验并摄入结构化影子候选文件（proposals.json）为 candidate 记忆。"""
+    svc = _build_service(ctx, vault, db)
+    report = ingest_proposals(svc, path, dry_run=dry_run)
+    if as_json:
+        _echo_json(report.to_dict())
+        return
+    mode = "预览（dry-run）" if dry_run else "摄入完成"
+    click.echo(
+        f"{mode} batch={report.batch_id}：共 {report.total} 条，"
+        f"新增 {report.created}，追加来源 {report.deduplicated_origins_added}，"
+        f"重复跳过 {report.skipped_duplicate}，非用户来源拦截 {report.skipped_non_user}，"
+        f"边界拦截 {report.skipped_boundary}，敏感拦截 {report.skipped_sensitive}，"
+        f"墓碑拦截 {report.skipped_tombstoned}，错误 {len(report.errors)}。"
+    )
+
+
+@memory_group.command(name="index-sessions")
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    default=False,
+    help="仅扫描预览，不写入数据库",
+)
+@click.option("--json", "as_json", is_flag=True, default=False, help="以 JSON 格式输出")
+@_vault_db_options
+@click.pass_context
+def memory_index_sessions(
+    ctx: click.Context,
+    dry_run: bool,
+    as_json: bool,
+    vault: Path | None,
+    db: Path | None,
+) -> None:
+    """增量索引脱敏后的 L2 会话摘要（.kg/capture/inbox/<batch>/*.md）。"""
+    resolved_vault, resolved_db = _resolve_vault_and_db(ctx, vault, db)
+    report = index_capture_inbox(resolved_vault, db_path=resolved_db, dry_run=dry_run)
+    if as_json:
+        _echo_json(report.to_dict())
+        return
+    mode = "预览（dry-run）" if dry_run else "索引完成"
+    click.echo(
+        f"{mode}：扫描 {report.scanned} 篇，新增 {report.indexed}，更新 {report.updated}，"
+        f"未变化跳过 {report.skipped_unchanged}，边界跳过 {report.skipped_boundary}，"
+        f"无效跳过 {report.skipped_invalid}。"
+    )
+
+
+@memory_group.command(name="session-search")
+@click.argument("query")
+@click.option(
+    "--cwd",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="用于解析信任边界的目录（默认当前目录）",
+)
+@click.option("--boundary", type=str, default=None, help="显式指定边界名")
+@click.option("--project", type=str, default=None, help="按项目过滤")
+@click.option("--source", type=str, default=None, help="按来源过滤（claude | codex | agy）")
+@click.option("--limit", type=int, default=8, show_default=True, help="返回条数上限")
+@click.option("--max-chars", type=int, default=2400, show_default=True, help="总字符预算")
+@click.option("--snippet-chars", type=int, default=320, show_default=True, help="单条摘要字符上限")
+@click.option("--json", "as_json", is_flag=True, default=False, help="以 JSON 格式输出")
+@_vault_db_options
+@click.pass_context
+def memory_session_search(
+    ctx: click.Context,
+    query: str,
+    cwd: Path | None,
+    boundary: str | None,
+    project: str | None,
+    source: str | None,
+    limit: int,
+    max_chars: int,
+    snippet_chars: int,
+    as_json: bool,
+    vault: Path | None,
+    db: Path | None,
+) -> None:
+    """在当前信任边界内只读检索脱敏 L2 会话摘要（FTS5 BM25 + 墓碑过滤）。"""
+    resolved_vault, resolved_db = _resolve_vault_and_db(ctx, vault, db)
+    effective_cwd = cwd if (cwd is not None or boundary is not None) else Path(".")
+    report = search_sessions(
+        query,
+        vault=resolved_vault,
+        cwd=effective_cwd,
+        boundary=boundary,
+        project=project,
+        source=source,
+        limit=limit,
+        max_chars=max_chars,
+        snippet_chars=snippet_chars,
+        db_path=resolved_db,
+    )
+    if as_json:
+        _echo_json(report.to_dict())
+        return
+    if not report.hits:
+        click.echo("未检索到匹配的会话摘要。")
+        return
+    click.echo(
+        f"会话检索 <{report.boundary}> 共 {len(report.hits)} 条"
+        f"（{report.total_chars}/{report.max_chars} 字符）："
+    )
+    for idx, hit in enumerate(report.hits, start=1):
+        click.echo(
+            f"{idx}. ({hit.score:.4f}) [{hit.source}:{hit.session_id}] "
+            f"<{hit.project or '-'}> {hit.digest_path} ({hit.byte_range})\n"
+            f"   {hit.snippet}"
+        )
+
+
+@memory_group.command(name="worker")
+@click.option(
+    "--once",
+    is_flag=True,
+    default=False,
+    help="执行一轮有上限的 FIFO 队列消费后退出（默认单轮执行）",
+)
+@click.option(
+    "--enqueue-inbox",
+    is_flag=True,
+    default=False,
+    help="执行前扫描 .kg/capture/inbox/*/proposals.json 幂等入队",
+)
+@click.option("--max-jobs", type=int, default=10, show_default=True, help="单轮最多处理任务数")
+@click.option(
+    "--autoloop",
+    is_flag=True,
+    default=False,
+    help="按 agent-autoloop 单行回执格式输出（无任务时输出 没事可做：...）",
+)
+@click.option("--json", "as_json", is_flag=True, default=False, help="以 JSON 格式输出")
+@_vault_db_options
+@click.pass_context
+def memory_worker(
+    ctx: click.Context,
+    once: bool,
+    enqueue_inbox: bool,
+    max_jobs: int,
+    autoloop: bool,
+    as_json: bool,
+    vault: Path | None,
+    db: Path | None,
+) -> None:
+    """消费持久化 memory_job 队列（支持幂等入队、租约栅栏与 autoloop 回执）。"""
+    _ = once  # Bounded single-pass execution is always enforced for deterministic runs.
+    resolved_vault, resolved_db = _resolve_vault_and_db(ctx, vault, db)
+    enq_report = (
+        enqueue_pending_proposals(resolved_vault, resolved_db)
+        if enqueue_inbox
+        else None
+    )
+    run_report = run_worker_once(
+        resolved_vault,
+        db_path=resolved_db,
+        max_jobs=max_jobs,
+    )
+    if as_json:
+        payload = run_report.to_dict()
+        if enq_report is not None:
+            payload["enqueued"] = enq_report.to_dict()
+        _echo_json(payload)
+        return
+    if autoloop:
+        click.echo(
+            format_worker_autoloop(
+                run_report,
+                enqueued=enq_report.enqueued if enq_report is not None else 0,
+            )
+        )
+        return
+    enq_note = (
+        f"入队 {enq_report.enqueued}/{enq_report.scanned} 个 proposals 任务；"
+        if enq_report is not None
+        else ""
+    )
+    click.echo(
+        f"{enq_note}处理 {run_report.processed} 个任务"
+        f"（成功 {run_report.succeeded}，重试 {run_report.failed}，"
+        f"死信 {run_report.dead_lettered}，租约冲突 {run_report.fenced}）。"
+    )
 
 
 if __name__ == "__main__":
