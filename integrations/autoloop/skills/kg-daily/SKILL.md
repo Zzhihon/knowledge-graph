@@ -9,7 +9,7 @@ description: 根据 kg brief collect 备好的资料写当天的精简日报：�
 
 ## 读什么
 
-- `batches`：昨晚以来整理完的批次的 `result.md`，逐个读。
+- `batches`：昨晚以来结案的批次的 `result.md`，逐个读。首行是「整理失败（超过重试上限）」的批次在日报中简要注明，不当作新沉淀。
 - `projects`：这段时间更新过的项目页。读每页的 Current State 和当天的 Session Log。
 - `experiments`：全部实验条目（路径、标题、状态）。`trying` 的读正文最新进展；`planned` 且超过 14 天没更新的算"搁置"。
 - `experiences`：新写的经验条目。

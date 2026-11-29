@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "kg": {
+      "command": "/path/to/knowledge-graph/.venv/bin/kg",
+      "args": ["mcp", "serve"]
+    }
+  }
+}

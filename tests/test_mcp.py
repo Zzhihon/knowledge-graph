@@ -471,3 +471,34 @@ def test_brief_command_never_fails_the_hook(tmp_path: Path) -> None:
     result = CliRunner().invoke(mcp_group, ["brief", "--cwd", str(tmp_path), "--vault",
                                             str(tmp_path / "nope")])
     assert result.exit_code == 0 and result.output == ""
+
+
+@pytest.mark.parametrize("harness", ["agy", "codex", "claude"])
+def test_brief_command_uses_harness_protocol(
+    harness: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from click.testing import CliRunner
+
+    from kg.interfaces.cli.commands.mcp import mcp_group
+    from kg.mcp import brief
+
+    project = tmp_path / "project"
+    project.mkdir()
+    text = "上次结论：继续验证"
+
+    def run(vault: Path, db: Path, cwd: Path) -> str:
+        assert vault == tmp_path and cwd == project.resolve()
+        return text
+
+    monkeypatch.setattr(brief, "run", run)
+    payload = {"workspacePaths": [str(project)]} if harness == "agy" else {"cwd": str(project)}
+    args = ["brief", "--harness", harness, "--vault", str(tmp_path)]
+    result = CliRunner().invoke(mcp_group, args, input=json.dumps(payload))
+    assert result.exit_code == 0
+    output = json.loads(result.stdout)
+    if harness == "agy":
+        assert output == {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}
+    else:
+        assert output == {"hookSpecificOutput": {
+            "hookEventName": "SessionStart", "additionalContext": text,
+        }}

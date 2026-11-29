@@ -1,7 +1,7 @@
 """Main CLI entry point for the Knowledge Graph tool.
 
 Provides commands: ingest, query, ask, review, stats, init, link, quiz,
-radar, export, history, sync, graph, diff, backlinks.
+radar, export, history, sync, graph, diff, backlinks, lint.
 Uses Click for argument parsing and Rich for formatted output.
 """
 
@@ -319,6 +319,18 @@ def init() -> None:
     from kg.interfaces.cli.commands.init import run_init_command
 
     run_init_command(console=console)
+
+
+@cli.command()
+@click.option("--vault", type=click.Path(exists=True, file_okay=False, path_type=Path),
+              help="知识库根目录，默认读配置")
+@click.option("--json", "as_json", is_flag=True, help="输出 JSON 格式的检查结果")
+@click.option("--no-fail", is_flag=True, help="发现错误时仍以退出码 0 结束")
+def lint(vault: Path | None, as_json: bool, no_fail: bool) -> None:
+    """只读检查知识条目的 YAML 元数据和引用。"""
+    from kg.interfaces.cli.commands.lint import run_lint_command
+
+    run_lint_command(vault=vault, as_json=as_json, no_fail=no_fail, console=console)
 
 
 @cli.command()

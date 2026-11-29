@@ -11,7 +11,7 @@ import sys
 from typing import TYPE_CHECKING
 
 from kg.capture.brief import collect_brief
-from kg.capture.scan import load_capture_config, pending_batches, scan
+from kg.capture.scan import load_capture_config, pending_batches, retry_pending_batch, scan
 from kg.infrastructure.config.loader import load_config
 
 if TYPE_CHECKING:
@@ -37,7 +37,27 @@ def run_capture_scan_command(*, dry_run: bool, autoloop: bool, console: Console)
     skipped = "，".join(f"{k} {v}" for k, v in sorted(result.skipped.items())) or "无"
     if len(result.pending) >= config.budget.max_pending_batches:
         waiting = ", ".join(result.pending)
-        print(f"没事可做：还有 {len(result.pending)} 批没整理完（{waiting}），先不读新的")
+        backlog = f"没事可做：还有 {len(result.pending)} 批没整理完（{waiting}）"
+        if not result.pending or not (dry_run or autoloop):
+            print(f"{backlog}，先不读新的")
+            return
+        batch_id = result.pending[0]
+        action, attempts = retry_pending_batch(config, batch_id, dry_run=dry_run)
+        preview = "预览，不写入：" if dry_run else ""
+        if action == "cooldown":
+            print(f"{preview}{backlog}，重试冷却中")
+        elif action == "dead_letter":
+            marker = "将写入" if dry_run else "已写入"
+            print(f"{preview}死信批次 {batch_id}：超过最大重试次数，"
+                  f"{marker}失败结案标记以便后续批次继续")
+        else:
+            maximum = config.budget.max_dispatch_attempts
+            line = f"重派待整理批次 {batch_id}（第 {attempts}/{maximum} 次）"
+            print(preview + line)
+            if not dry_run:
+                print("\n" + _receipt({"id": f"capture-{batch_id}-r{attempts}",
+                                      "type": "capture.ready", "subject": f"capture:{batch_id}",
+                                      "summary": line}))
         return
     if not result.parts:
         print(f"没事可做：没有新的会话内容（跳过：{skipped}）")

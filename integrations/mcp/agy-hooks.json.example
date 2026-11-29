@@ -1,0 +1,11 @@
+{
+  "kg-session-start": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "/path/to/knowledge-graph/.venv/bin/kg mcp brief --harness agy",
+        "timeout": 10
+      }
+    ]
+  }
+}

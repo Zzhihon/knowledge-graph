@@ -4,7 +4,7 @@ State lives under `<vault>/.kg/capture/` (gitignored):
 
 - `config.yaml`  which session folders to read, which project folders are allowed, budgets
 - `state.json`   per session file: byte offset already read, plus what the first lines said
-- `inbox/<batch>/` one markdown digest per session part, and `manifest.json`
+- `inbox/<batch>/` one markdown digest per session part, `manifest.json` and `dispatch.json`
 
 A batch is complete once its digests and manifest are on disk; only then is the
 cursor in `state.json` moved, so an interrupted scan simply re-reads the same
@@ -19,7 +19,7 @@ import os
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 import yaml
@@ -52,6 +52,8 @@ class Budget:
     min_user_chars: int = 60
     idle_minutes: int = 30
     max_pending_batches: int = 2
+    retry_cooldown_minutes: int = 30
+    max_dispatch_attempts: int = 3
 
 
 @dataclass(frozen=True)
@@ -306,8 +308,72 @@ def pending_batches(config: CaptureConfig) -> list[str]:
         return []
     return sorted(
         d.name for d in config.inbox.iterdir()
-        if d.is_dir() and (d / "manifest.json").exists() and not (d / RESULT_FILE).exists()
+        if not d.name.startswith(".") and d.is_dir() and (d / "manifest.json").exists()
+        and not (d / RESULT_FILE).exists()
     )
+
+
+def _atomic_text(file: Path, text: str) -> None:
+    tmp = file.with_suffix(file.suffix + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(file)
+
+
+def _dispatch_time(stamp: str) -> datetime:
+    moment = datetime.fromisoformat(stamp)
+    return moment if moment.tzinfo else moment.replace(tzinfo=TZ)
+
+
+def _save_dispatch(
+    file: Path, attempts: int, last_emitted_at: datetime, *, dead_letter: bool = False
+) -> None:
+    _atomic_text(file, json.dumps({
+        "attempts": attempts,
+        "last_emitted_at": last_emitted_at.isoformat(timespec="seconds"),
+        "status": "dead_letter" if dead_letter else "pending",
+    }, indent=1))
+
+
+def _legacy_dispatch_time(folder: Path) -> datetime:
+    try:
+        manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+        return _dispatch_time(manifest["created"])
+    except (FileNotFoundError, KeyError, TypeError, ValueError):
+        return datetime.fromtimestamp(folder.stat().st_mtime, TZ)
+
+
+def retry_pending_batch(
+    config: CaptureConfig, batch_id: str, *, dry_run: bool
+) -> tuple[Literal["cooldown", "retry", "dead_letter"], int]:
+    """Decide the next dispatch for a batch, persisting it unless previewing."""
+    folder = config.inbox / batch_id
+    file = folder / "dispatch.json"
+    moment = datetime.now(TZ)
+    try:
+        dispatch = json.loads(file.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        attempts, last_emitted_at, closed = 1, _legacy_dispatch_time(folder), False
+    else:
+        attempts = dispatch["attempts"]
+        last_emitted_at = _dispatch_time(dispatch["last_emitted_at"])
+        closed = dispatch["status"] == "dead_letter"
+
+    if not closed and moment - last_emitted_at < timedelta(
+        minutes=config.budget.retry_cooldown_minutes
+    ):
+        return "cooldown", attempts
+    if closed or attempts >= config.budget.max_dispatch_attempts:
+        if not dry_run:
+            _save_dispatch(file, attempts, last_emitted_at, dead_letter=True)
+            _atomic_text(
+                folder / RESULT_FILE,
+                f"# 批次 {batch_id} 整理失败（超过重试上限）\n\n"
+                f"已派发 {attempts} 次仍未收到整理结果，停止自动重派；原始摘要保留供排查。\n",
+            )
+        return "dead_letter", attempts
+    if not dry_run:
+        _save_dispatch(file, attempts + 1, moment)
+    return "retry", attempts + 1
 
 
 def _candidates(config: CaptureConfig, states: dict[str, FileState], now: float) -> list[Path]:
@@ -418,4 +484,5 @@ def _write_batch(config: CaptureConfig, batch_id: str, parts: list[Part], now: d
     manifest = {"batch": batch_id, "created": now.isoformat(timespec="seconds"), "parts": entries}
     (tmp / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1),
                                        encoding="utf-8")
+    _save_dispatch(tmp / "dispatch.json", 1, now)
     tmp.rename(folder)

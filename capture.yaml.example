@@ -29,6 +29,8 @@ budget:
   min_user_chars: 60              # 新会话里用户说的话少于这个数就不整理
   idle_minutes: 30                # 最近这么久还在写的会话先不读
   max_pending_batches: 2          # 没整理完的批次到这个数就先不读新的
+  retry_cooldown_minutes: 30     # 重派待整理批次前的等待时间
+  max_dispatch_attempts: 3       # 包含首次派发
 
 brief:
   aihot: true

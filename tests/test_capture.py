@@ -8,6 +8,9 @@ import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+import pytest
+from rich.console import Console
+
 from kg.capture.scan import (
     TZ,
     AllowRoot,
@@ -18,6 +21,7 @@ from kg.capture.scan import (
     scan,
 )
 from kg.capture.sessions import AUTOLOOP_PROMPT_PREFIX
+from kg.interfaces.cli.commands import capture
 
 
 def _at(minute: int) -> datetime:
@@ -97,6 +101,9 @@ def test_scan_writes_readable_digest_and_skips_what_it_must(tmp_path: Path) -> N
     assert "[报错] FAIL leak_test.go:12" in digest
     assert "ignore me" not in digest and "好的修一下" in digest
     assert pending_batches(config) == [result.batch_id]
+    assert json.loads((batch / "dispatch.json").read_text()) == {
+        "attempts": 1, "last_emitted_at": manifest["created"], "status": "pending",
+    }
 
 
 def test_scan_resumes_where_it_stopped_and_reads_only_new_lines(tmp_path: Path) -> None:
@@ -150,6 +157,130 @@ def test_pending_batches_stop_new_reads(tmp_path: Path) -> None:
     (config.inbox / str(first.batch_id) / "result.md").write_text("done")
     resumed = scan(config, now=_at(2))
     assert [p.project for p in resumed.parts] == ["other"]
+
+
+def _backlog_batch(config: CaptureConfig, batch_id: str, age_minutes: int) -> Path:
+    folder = config.inbox / batch_id
+    folder.mkdir(parents=True)
+    created = _at(-age_minutes).isoformat()
+    (folder / "manifest.json").write_text(json.dumps({"batch": batch_id, "created": created}))
+    return folder
+
+
+def _run_scan(
+    config: CaptureConfig, monkeypatch: pytest.MonkeyPatch, *, dry_run: bool = False
+) -> None:
+    vault = config.root.parents[1]
+    monkeypatch.setattr(capture, "_capture_config", lambda console: (vault, config))
+    capture.run_capture_scan_command(dry_run=dry_run, autoloop=True, console=Console())
+
+
+@pytest.mark.parametrize("legacy_created", [True, False])
+def test_capture_retries_oldest_legacy_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    legacy_created: bool,
+) -> None:
+    config = _config(tmp_path)
+    oldest = _backlog_batch(config, "20261104-090000", 60)
+    newest = _backlog_batch(config, "20261104-100000", 50)
+    if not legacy_created:
+        (oldest / "manifest.json").write_text("{}")
+        timestamp = _at(-60).timestamp()
+        os.utime(oldest, (timestamp, timestamp))
+
+    _run_scan(config, monkeypatch)
+
+    output = capsys.readouterr().out
+    assert output.startswith(f"重派待整理批次 {oldest.name}（第 2/3 次）")
+    [event] = json.loads(output.split("```agent-autoloop\n")[1].splitlines()[0])["events"]
+    assert event["id"] == f"capture-{oldest.name}-r2"
+    assert event["type"] == "capture.ready"
+    assert event["subject"] == f"capture:{oldest.name}"
+    dispatch = json.loads((oldest / "dispatch.json").read_text())
+    assert dispatch["attempts"] == 2 and dispatch["status"] == "pending"
+    assert _at(-1) < datetime.fromisoformat(dispatch["last_emitted_at"]) <= _at(0)
+    assert not (newest / "dispatch.json").exists()
+
+    _run_scan(config, monkeypatch)
+
+    output = capsys.readouterr().out
+    assert output.startswith("没事可做：还有 2 批没整理完")
+    assert "重试冷却中" in output and "capture.ready" not in output
+    assert json.loads((oldest / "dispatch.json").read_text()) == dispatch
+
+
+def test_capture_dead_letter_releases_backlog_and_is_collected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from kg.capture.brief import collect_brief
+
+    config = _config(tmp_path, max_pending_batches=1, max_dispatch_attempts=2,
+                     retry_cooldown_minutes=0)
+    batch = _backlog_batch(config, "20261104-090000", 60)
+    _session(tmp_path / "claude" / "p1", "a", _talk(tmp_path / "work" / "app"))
+    _run_scan(config, monkeypatch)
+    dispatch_file = batch / "dispatch.json"
+    dispatch = json.loads(dispatch_file.read_text())
+    assert dispatch["attempts"] == 2
+    capsys.readouterr()
+
+    _run_scan(config, monkeypatch)
+
+    output = capsys.readouterr().out
+    assert output.startswith(f"死信批次 {batch.name}：超过最大重试次数")
+    assert "capture.ready" not in output
+    assert json.loads(dispatch_file.read_text()) == {**dispatch, "status": "dead_letter"}
+    result = (batch / "result.md").read_text()
+    assert result.splitlines()[0] == f"# 批次 {batch.name} 整理失败（超过重试上限）"
+    assert pending_batches(config) == []
+    vault = config.root.parents[1]
+    _, brief_file = collect_brief(vault, config, fetch=False)
+    assert json.loads(brief_file.read_text())["batches"] == [
+        f".kg/capture/inbox/{batch.name}/result.md",
+    ]
+
+    _run_scan(config, monkeypatch)
+
+    assert "capture.ready" in capsys.readouterr().out
+    assert len(pending_batches(config)) == 1
+    assert batch.name not in pending_batches(config)
+
+
+def test_capture_recovers_dead_letter_without_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    config = _config(tmp_path, max_pending_batches=1)
+    batch = _backlog_batch(config, "20261104-090000", 0)
+    dispatch = {"attempts": 3, "last_emitted_at": _at(0).isoformat(), "status": "dead_letter"}
+    (batch / "dispatch.json").write_text(json.dumps(dispatch))
+
+    _run_scan(config, monkeypatch)
+
+    assert capsys.readouterr().out.startswith("死信批次")
+    assert (batch / "result.md").exists()
+    assert pending_batches(config) == []
+
+
+@pytest.mark.parametrize(("age", "maximum", "preview"), [
+    (60, 3, "重派待整理批次"), (60, 1, "死信批次"), (0, 1, "重试冷却中"),
+])
+def test_capture_backlog_dry_run_does_not_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    age: int, maximum: int, preview: str,
+) -> None:
+    config = _config(tmp_path, max_pending_batches=1, max_dispatch_attempts=maximum)
+    batch = _backlog_batch(config, "20261104-090000", age)
+    hidden = _backlog_batch(config, ".unpublished.tmp", 60)
+    assert pending_batches(config) == [batch.name]
+
+    _run_scan(config, monkeypatch, dry_run=True)
+
+    output = capsys.readouterr().out
+    assert output.startswith("预览，不写入：") and preview in output
+    assert "capture.ready" not in output
+    assert sorted(config.root.rglob("*")) == sorted([
+        config.inbox, batch, hidden, batch / "manifest.json", hidden / "manifest.json",
+    ])
 
 
 def test_codex_sessions_skip_preambles_and_subagents(tmp_path: Path) -> None:
