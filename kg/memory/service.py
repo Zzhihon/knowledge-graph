@@ -1057,10 +1057,15 @@ class MemoryService:
         promote_l0: bool = False,
         supersedes_id: str | None = None,
         pinned: bool | None = None,
+        scope: str | None = None,
         boundary: str | None = None,
         actor: str = "cli",
     ) -> MemoryRecord:
-        """Confirm a `candidate` or `disputed` memory into `active` status."""
+        """Confirm a `candidate` or `disputed` memory into `active` status.
+
+        Optional `scope` allows re-scoping strictly within the memory's own boundary
+        (e.g. promoting a per-project imported rule to `boundary:personal`).
+        """
         now = self.now()
         conn = connect_rw(self.db_path)
         try:
@@ -1079,11 +1084,24 @@ class MemoryService:
                         f"仅 candidate/disputed 状态可确认，当前状态为 {row['status']!r}"
                     )
 
+                policy = self.boundaries_config().boundaries.get(row["boundary"])
                 new_tier = "L0" if promote_l0 else str(row["tier"])
-                if promote_l0:
-                    policy = self.boundaries_config().boundaries.get(row["boundary"])
-                    if policy is not None and not policy.allow_l0:
-                        raise BoundaryViolationError(f"边界 {row['boundary']!r} 禁止提升到 L0")
+                if promote_l0 and policy is not None and not policy.allow_l0:
+                    raise BoundaryViolationError(f"边界 {row['boundary']!r} 禁止提升到 L0")
+
+                old_scope = str(row["scope"])
+                new_scope = old_scope
+                if scope is not None:
+                    if policy is None:
+                        raise BoundaryViolationError(f"未知边界：{row['boundary']!r}")
+                    scope_match = BoundaryMatch(
+                        boundary=policy.name,
+                        project=None,
+                        exportable=policy.exportable,
+                        allow_write=policy.allow_write,
+                        allow_l0=policy.allow_l0,
+                    )
+                    new_scope, _ = validate_scope(scope, scope_match)
 
                 new_pinned = int(pinned) if pinned is not None else int(row["pinned"])
 
@@ -1111,11 +1129,19 @@ class MemoryService:
                 conn.execute(
                     """
                     UPDATE memory_item
-                    SET status = 'active', confirmed_at = ?, tier = ?, pinned = ?
+                    SET status = 'active', confirmed_at = ?, tier = ?, pinned = ?, scope = ?
                     WHERE id = ?
                     """,
-                    (now, new_tier, new_pinned, memory_id),
+                    (now, new_tier, new_pinned, new_scope, memory_id),
                 )
+                detail: dict[str, Any] = {
+                    "promote_l0": promote_l0,
+                    "tier": new_tier,
+                    "supersedes_id": supersedes_id,
+                }
+                if new_scope != old_scope:
+                    detail["old_scope"] = old_scope
+                    detail["scope"] = new_scope
                 append_event(
                     conn,
                     ts=now,
@@ -1124,11 +1150,7 @@ class MemoryService:
                     memory_id=memory_id,
                     lineage_id=row["lineage_id"],
                     boundary=row["boundary"],
-                    detail={
-                        "promote_l0": promote_l0,
-                        "tier": new_tier,
-                        "supersedes_id": supersedes_id,
-                    },
+                    detail=detail,
                 )
                 updated = conn.execute(
                     "SELECT * FROM memory_item WHERE id = ?", (memory_id,)

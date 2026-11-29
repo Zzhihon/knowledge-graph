@@ -47,6 +47,40 @@ _CLAUDE_TYPE_MAP: dict[str, MemoryKind] = {
 _BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+(.*)$")
 _HEADING_RE = re.compile(r"^\s*#{1,6}\s+(.*)$")
 _CODEX_FILES = ("MEMORY.md", "memory_summary.md")
+_CODEX_ROLLOUT_RE = re.compile(r"(?:^|[\s`(/])rollout_summaries/[^\s`)]+\.md\b", re.IGNORECASE)
+_CODEX_CWD_RE = re.compile(r"\bcwd=([^,\s)\]]+)")
+_CODEX_SKIP_HEADINGS = ("keyword", "keywords", "tag", "tags", "rollout", "index", "关键词", "索引")
+_SENTENCE_PUNCT_RE = re.compile(r"[。！？；.!?]|->|→")
+
+
+def _is_codex_noise_bullet(heading: str, text: str) -> bool:
+    """Filter ephemeral Codex rollout index pointers and bare keyword-list fragments."""
+    cleaned = text.strip()
+    if not cleaned:
+        return True
+    if _CODEX_ROLLOUT_RE.search(cleaned):
+        return True
+    lower_heading = heading.strip().lower()
+    if any(token in lower_heading for token in _CODEX_SKIP_HEADINGS):
+        return True
+    # Bare comma-separated keyword lists (e.g. "foo, bar, baz, qux, quux") without sentence form.
+    if not _SENTENCE_PUNCT_RE.search(cleaned):
+        parts = [p.strip() for p in re.split(r"[,，、]", cleaned) if p.strip()]
+        if len(parts) >= 4 and sum(len(p) for p in parts) / len(parts) <= 28:
+            return True
+    return False
+
+
+def _codex_bullet_crosses_boundary(text: str, boundaries: BoundariesConfig) -> bool:
+    """Return True if a Codex bullet references an embedded `cwd=` outside `personal`."""
+    for match in _CODEX_CWD_RE.finditer(text):
+        raw_cwd = match.group(1).strip("`\"'")
+        if not raw_cwd:
+            continue
+        resolved = resolve_cwd(raw_cwd, boundaries)
+        if resolved is None or resolved.boundary != "personal":
+            return True
+    return False
 
 
 def _truncate_content(text: str, max_chars: int = MAX_CONTENT_CHARS) -> str:
@@ -379,9 +413,13 @@ def scan_codex_memories(
             continue
 
         for lineno, heading, bullet_text in _extract_markdown_bullets(raw_text):
+            if _is_codex_noise_bullet(heading, bullet_text):
+                continue
             content = _truncate_content(bullet_text)
             if not content:
                 continue
+            crosses_boundary = _codex_bullet_crosses_boundary(bullet_text, boundaries)
+            bullet_allowed = allowed and not crosses_boundary
             kind = _infer_codex_kind(heading)
             locator = f"{filename}#L{lineno}"
             candidates.append(
@@ -391,12 +429,12 @@ def scan_codex_memories(
                     locator=locator,
                     kind=kind,
                     content=content,
-                    boundary="personal" if allowed else None,
-                    scope="boundary:personal" if allowed else None,
+                    boundary="personal" if bullet_allowed else None,
+                    scope="boundary:personal" if bullet_allowed else None,
                     project=None,
                     canonical_key=None,
                     title=heading,
-                    skip_reason=None if allowed else "denied",
+                    skip_reason=None if bullet_allowed else "denied",
                 )
             )
             idx += 1
@@ -408,19 +446,45 @@ def _db_has_duplicate(
     conn: sqlite3.Connection,
     *,
     boundary: str,
-    scope: str,
     content_sha: str,
+    source: str | None = None,
+    locator: str | None = None,
 ) -> bool:
+    """Return True if an identical memory already exists in `boundary` (even after re-scope)."""
     row = conn.execute(
         """
         SELECT 1 FROM memory_item
-        WHERE boundary = ? AND scope = ? AND content_sha = ?
+        WHERE boundary = ? AND content_sha = ?
           AND status IN ('active', 'candidate')
         LIMIT 1
         """,
-        (boundary, scope, content_sha),
+        (boundary, content_sha),
     ).fetchone()
-    return row is not None
+    if row is not None:
+        return True
+    if source and locator:
+        superseded = conn.execute(
+            """
+            SELECT 1
+            FROM memory_item m
+            JOIN memory_origin o ON o.memory_id = m.id
+            WHERE m.boundary = ?
+              AND m.content_sha = ?
+              AND m.status = 'superseded'
+              AND o.source = ?
+              AND o.locator = ?
+              AND EXISTS (
+                  SELECT 1 FROM memory_item live
+                  WHERE live.lineage_id = m.lineage_id
+                    AND live.status IN ('active', 'candidate')
+              )
+            LIMIT 1
+            """,
+            (boundary, content_sha, source, locator),
+        ).fetchone()
+        if superseded is not None:
+            return True
+    return False
 
 
 def import_candidates(
@@ -447,7 +511,7 @@ def import_candidates(
         except FileNotFoundError:
             ro_conn = None
 
-        seen_batch: set[tuple[str, str, str]] = set()
+        seen_batch: set[tuple[str, str]] = set()
         try:
             for cand in candidates:
                 if selected_indices is not None and cand.index not in selected_indices:
@@ -496,13 +560,14 @@ def import_candidates(
                     if _db_has_duplicate(
                         ro_conn,
                         boundary=cand.boundary,
-                        scope=cand.scope,
                         content_sha=content_sha,
+                        source=cand.source,
+                        locator=cand.locator,
                     ):
                         report.skipped_duplicate.append(cand)
                         continue
 
-                batch_key = (cand.boundary, cand.scope, content_sha)
+                batch_key = (cand.boundary, content_sha)
                 if batch_key in seen_batch:
                     report.skipped_duplicate.append(cand)
                     continue
@@ -514,42 +579,67 @@ def import_candidates(
         return report
 
     # Apply mode (`dry_run=False`)
-    for cand in candidates:
-        if selected_indices is not None and cand.index not in selected_indices:
-            report.skipped_unselected.append(cand)
-            continue
+    ro_apply_conn: sqlite3.Connection | None = None
+    try:
+        ro_apply_conn = connect_ro(service.db_path)
+    except FileNotFoundError:
+        ro_apply_conn = None
 
-        if cand.skip_reason == "denied" or not cand.boundary or not cand.scope:
-            report.skipped_denied.append(cand)
-            continue
+    try:
+        for cand in candidates:
+            if selected_indices is not None and cand.index not in selected_indices:
+                report.skipped_unselected.append(cand)
+                continue
 
-        origin = OriginRecord(
-            source=cand.source,
-            session_id="",
-            locator=cand.locator,
-            role="user",
-        )
-        try:
-            record, created = service.add_imported(
-                cand.content,
-                kind=cand.kind,
-                boundary=cand.boundary,
-                scope=cand.scope,
-                canonical_key=cand.canonical_key,
-                origins=(origin,),
-                actor="importer",
-            )
-        except TombstoneBlockedError:
-            report.skipped_tombstoned.append(cand)
-        except SensitiveContentError:
-            report.skipped_sensitive.append(cand)
-        except BoundaryViolationError:
-            report.skipped_denied.append(cand)
-        else:
-            if created:
-                report.to_import.append(cand)
-                report.imported.append(record)
-            else:
+            if cand.skip_reason == "denied" or not cand.boundary or not cand.scope:
+                report.skipped_denied.append(cand)
+                continue
+
+            cleaned = cand.content.strip()
+            if (
+                ro_apply_conn is not None
+                and cleaned
+                and _db_has_duplicate(
+                    ro_apply_conn,
+                    boundary=cand.boundary,
+                    content_sha=compute_content_sha(cleaned),
+                    source=cand.source,
+                    locator=cand.locator,
+                )
+            ):
                 report.skipped_duplicate.append(cand)
+                continue
+
+            origin = OriginRecord(
+                source=cand.source,
+                session_id="",
+                locator=cand.locator,
+                role="user",
+            )
+            try:
+                record, created = service.add_imported(
+                    cand.content,
+                    kind=cand.kind,
+                    boundary=cand.boundary,
+                    scope=cand.scope,
+                    canonical_key=cand.canonical_key,
+                    origins=(origin,),
+                    actor="importer",
+                )
+            except TombstoneBlockedError:
+                report.skipped_tombstoned.append(cand)
+            except SensitiveContentError:
+                report.skipped_sensitive.append(cand)
+            except BoundaryViolationError:
+                report.skipped_denied.append(cand)
+            else:
+                if created:
+                    report.to_import.append(cand)
+                    report.imported.append(record)
+                else:
+                    report.skipped_duplicate.append(cand)
+    finally:
+        if ro_apply_conn is not None:
+            ro_apply_conn.close()
 
     return report

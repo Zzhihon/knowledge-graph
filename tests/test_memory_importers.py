@@ -331,3 +331,114 @@ def test_importer_selected_indices_truncation_and_codex_without_personal_boundar
     wo_report = import_candidates(MemoryService(work_only_vault), codex_cands, dry_run=False)
     assert len(wo_report.imported) == 0
     assert len(wo_report.skipped_denied) == 1
+
+
+def test_scan_codex_filters_rollout_pointers_keyword_lists_and_cross_boundary_cwd(
+    tmp_path: Path,
+) -> None:
+    vault, dirs = _setup_env(tmp_path)
+    cfg = load_boundaries_config(vault)
+    codex_dir = dirs["codex_memories"]
+
+    (codex_dir / "MEMORY.md").write_text(
+        "# Rules\n"
+        "- 合并前先确认远端测试通过。\n"
+        "- rollout_summaries/2026-11-21T04-08-59-abcd-incident.md (cwd="
+        f"{dirs['kg_repo']})\n"
+        "- alpha, beta, gamma, delta, epsilon, zeta\n"
+        f"- 某工作区踩坑记录 (cwd={dirs['work_app']})\n"
+        "## Keywords\n"
+        "- 这一整个关键词小节都不应导入。\n",
+        encoding="utf-8",
+    )
+
+    cands = scan_codex_memories(codex_dir, cfg)
+    assert len(cands) == 2
+
+    kept = [c for c in cands if c.skip_reason is None]
+    denied = [c for c in cands if c.skip_reason == "denied"]
+    assert len(kept) == 1
+    assert kept[0].content == "合并前先确认远端测试通过。"
+    assert len(denied) == 1
+    assert denied[0].boundary is None
+    assert "某工作区踩坑记录" in denied[0].content
+
+
+def test_confirm_allows_same_boundary_rescope_and_blocks_cross_boundary(tmp_path: Path) -> None:
+    import pytest
+
+    from kg.memory.model import BoundaryViolationError
+
+    vault, dirs = _setup_env(tmp_path)
+    svc = MemoryService(vault)
+
+    rec = svc.propose("中文回复，结论先行。", kind="rule", cwd=dirs["kg_repo"])
+    assert rec.scope == "project:knowledge-graph"
+
+    # Cross-boundary re-scope must fail closed.
+    with pytest.raises(BoundaryViolationError):
+        svc.confirm(rec.id, scope="boundary:work", promote_l0=True)
+
+    # Same-boundary re-scope succeeds, promotes to L0, and records audit event.
+    confirmed = svc.confirm(
+        rec.id, scope="boundary:personal", promote_l0=True, pinned=True, actor="cli:triage"
+    )
+    assert confirmed.status == "active"
+    assert confirmed.tier == "L0"
+    assert confirmed.pinned is True
+    assert confirmed.scope == "boundary:personal"
+
+    snap = svc.l0_snapshot(cwd=dirs["gh"] / "another-repo")
+    assert [m.id for m in snap.global_items] == [rec.id]
+    events = svc.audit_events(boundary="personal", limit=5)
+    assert events[0].action == "confirm"
+    assert events[0].detail.get("old_scope") == "project:knowledge-graph"
+    assert events[0].detail.get("scope") == "boundary:personal"
+
+
+def test_reimport_skips_rescoped_and_corrected_memories_until_source_changes(
+    tmp_path: Path,
+) -> None:
+    vault, dirs = _setup_env(tmp_path)
+    cfg = load_boundaries_config(vault)
+    kg_mem = dirs["claude_projects"] / _claude_encode(dirs["kg_repo"]) / "memory"
+    kg_mem.mkdir(parents=True)
+
+    rule_file = kg_mem / "global_rule.md"
+    rule_file.write_text(
+        "---\ntype: feedback\n---\n原版规则：回复一律使用简体中文。\n", encoding="utf-8"
+    )
+    rescope_file = kg_mem / "rescope_only.md"
+    rescope_file.write_text("---\ntype: project\n---\n跨项目环境事实说明。\n", encoding="utf-8")
+
+    svc = MemoryService(vault)
+    cands = scan_claude_memories(dirs["claude_projects"], cfg)
+    first = import_candidates(svc, cands, dry_run=False)
+    assert len(first.imported) == 2
+
+    by_text = {r.content: r for r in first.imported}
+    r1 = svc.confirm(
+        by_text["原版规则：回复一律使用简体中文。"].id,
+        scope="boundary:personal",
+        promote_l0=True,
+        pinned=True,
+    )
+    svc.correct(r1.id, "精简 L0：全程使用简体中文回复。", expected_version=r1.version)
+    svc.confirm(by_text["跨项目环境事实说明。"].id, scope="boundary:personal")
+
+    # Both dry-run and apply must skip the already-curated files as duplicates!
+    cands2 = scan_claude_memories(dirs["claude_projects"], cfg)
+    dry2 = import_candidates(svc, cands2, dry_run=True)
+    assert len(dry2.to_import) == 0
+    assert len(dry2.skipped_duplicate) == 2
+
+    apply2 = import_candidates(svc, cands2, dry_run=False)
+    assert len(apply2.imported) == 0
+    assert len(apply2.skipped_duplicate) == 2
+
+    # If the native file later gets edited with genuinely new content, it IS picked up again.
+    rule_file.write_text("---\ntype: feedback\n---\n更新后的中文回复规范补充。\n", encoding="utf-8")
+    cands3 = scan_claude_memories(dirs["claude_projects"], cfg)
+    dry3 = import_candidates(svc, cands3, dry_run=True)
+    assert len(dry3.to_import) == 1
+    assert len(dry3.skipped_duplicate) == 1
