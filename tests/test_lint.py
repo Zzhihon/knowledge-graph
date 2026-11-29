@@ -194,15 +194,28 @@ def test_non_string_type_uses_default_statuses(tmp_path: Path, entry_type: Any) 
     assert lint_vault(tmp_path)["issues"] == []
 
 
-@pytest.mark.parametrize("confidence", [0, 1, 0.0, 1.0, 0.5])
-def test_confidence_accepts_numbers_in_closed_interval(tmp_path: Path, confidence: float) -> None:
+@pytest.mark.parametrize("confidence", [0, 1, 0.0, 1.0, 0.5, None, "", "  "])
+def test_confidence_accepts_numbers_in_closed_interval_and_blank(
+    tmp_path: Path, confidence: Any,
+) -> None:
     _entry(tmp_path, confidence=confidence)
 
     assert lint_vault(tmp_path)["issues"] == []
 
 
+@pytest.mark.parametrize("confidence", ["0.5", "0.95", "1"])
+def test_quoted_numeric_confidence_is_a_warning(tmp_path: Path, confidence: str) -> None:
+    _entry(tmp_path, confidence=confidence)
+
+    report = lint_vault(tmp_path)
+
+    assert report["errors"] == 0
+    assert report["warnings"] == 1
+    assert report["issues"][0]["code"] == "quoted_confidence"
+
+
 @pytest.mark.parametrize("confidence", [
-    True, False, None, -0.1, 1.1, 429, "0.5", "429", [], {},
+    True, False, -0.1, 1.1, 429, "429", "high", [], {},
     float("nan"), float("inf"), float("-inf"),
 ])
 def test_invalid_confidence_is_an_error(tmp_path: Path, confidence: Any) -> None:

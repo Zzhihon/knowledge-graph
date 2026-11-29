@@ -104,7 +104,22 @@ def lint_vault(vault: Path) -> LintReport:
                         f"status 必须是: {', '.join(sorted(allowed))}")
             if "confidence" in metadata:
                 confidence = metadata["confidence"]
-                if (
+                if confidence is None or (isinstance(confidence, str) and not confidence.strip()):
+                    pass
+                elif isinstance(confidence, str):
+                    try:
+                        parsed = float(confidence.strip())
+                    except ValueError:
+                        add(path, "invalid_confidence", "error",
+                            "confidence 必须是 [0, 1] 内的非布尔数值")
+                    else:
+                        if 0 <= parsed <= 1 and parsed == parsed:
+                            add(path, "quoted_confidence", "warning",
+                                "confidence 写成了字符串，建议改为数值")
+                        else:
+                            add(path, "invalid_confidence", "error",
+                                "confidence 必须是 [0, 1] 内的非布尔数值")
+                elif (
                     isinstance(confidence, bool)
                     or not isinstance(confidence, int | float)
                     or not 0 <= confidence <= 1
