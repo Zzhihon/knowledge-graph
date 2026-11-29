@@ -1,0 +1,41 @@
+# 原子记忆信任边界配置。复制到 <vault>/.kg/memory/boundaries.yaml（.kg/ 不进 git）。
+# 未命中任何 boundary 或落在 deny 里的目录默认拒绝读写（fail-closed）。
+#
+# 每个 boundary 支持：
+#   roots:       目录列表；字符串等价于 { path: ..., container: false, exact: false }
+#                container: true  每个一级子目录视作独立项目（project:<subdir>）
+#                exact: true      只匹配该目录本身，作用域为 boundary 级（不推断 project）
+#   exportable:  是否允许 export-view 导出（personal 默认 true，work 默认 false）
+#   allow_write: 是否允许写入记忆（默认 true）
+#   allow_l0:    是否允许注入 L0 开场快照（默认 true）
+
+boundaries:
+  personal:
+    exportable: true
+    allow_write: true
+    allow_l0: true
+    roots:
+      - { path: /path/to/personal-projects, container: true }
+      - /path/to/my-notes
+      - { path: "~", exact: true }
+
+  work:
+    exportable: false
+    allow_write: true
+    allow_l0: true
+    roots:
+      - { path: /path/to/work-repos, container: true }
+
+  school:
+    exportable: true
+    allow_write: true
+    allow_l0: true
+    roots:
+      - { path: /path/to/school-projects, container: true }
+
+# 优先于所有 boundaries：命中这些目录或其子目录的请求一律拒绝。
+deny:
+  - /path/to/secrets-sandbox
+  - ~/.agent-autoloop
+  - /tmp
+  - /private/tmp
