@@ -20,7 +20,7 @@ from kg.capture.scan import (
     project_for,
     scan,
 )
-from kg.capture.sessions import AUTOLOOP_PROMPT_PREFIX
+from kg.capture.sessions import AUTOLOOP_PROMPT_PREFIX, SessionInfo, iter_blocks
 from kg.interfaces.cli.commands import capture
 
 
@@ -347,3 +347,121 @@ def test_brief_collects_finished_batches_and_inlines_extra_files(tmp_path: Path)
     again_id, _ = collect_brief(vault, config, fetch=False)
     assert json.loads(file.read_text())["batches"] == []  # the window moved on
     assert again_id != brief_id
+
+
+def test_iter_blocks_rejects_unknown_source() -> None:
+    with pytest.raises(ValueError, match="未知的会话来源"):
+        iter_blocks("unknown", b"{}\n", 0, SessionInfo("unknown"))
+
+
+def test_kg_brief_stripped_in_claude_and_codex(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    cwd = tmp_path / "work" / "app"
+    brief = "<kg-brief snapshot=deadbeef boundary=personal>\n- 秘密提示规则\n</kg-brief>"
+
+    _session(tmp_path / "claude" / "p1", "briefed", [
+        _claude_line("user", f"{brief}\n请问为什么构建失败了？", str(cwd)),
+        _claude_line("assistant", f"{brief}\n缺少环境变量导致编译报错。", str(cwd)),
+        _claude_line("user", brief, str(cwd)),
+    ])
+
+    def codex_line(kind: str, payload: dict[str, object]) -> str:
+        return json.dumps(
+            {"type": kind, "timestamp": "2026-11-04T02:00:00Z", "payload": payload},
+            ensure_ascii=False,
+        ) + "\n"
+
+    _session(tmp_path / "codex", "briefed", [
+        codex_line("session_meta", {"id": "c-brief", "cwd": str(cwd), "thread_source": "user"}),
+        codex_line("response_item", {
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "input_text", "text": f"{brief}\n排查数据库连接超时"}],
+        }),
+        codex_line("response_item", {
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": f"{brief}\n连接池上限过小。"}],
+        }),
+    ])
+
+    result = scan(config)
+    assert len(result.parts) == 2
+    batch = config.inbox / str(result.batch_id)
+    for part in result.parts:
+        assert "<kg-brief" not in part.text
+        assert "秘密提示规则" not in part.text
+    combined = "\n".join(p.read_text(encoding="utf-8") for p in batch.glob("*.md"))
+    assert "<kg-brief" not in combined
+    assert "秘密提示规则" not in combined
+    assert "请问为什么构建失败了？" in combined
+    assert "缺少环境变量导致编译报错。" in combined
+    assert "排查数据库连接超时" in combined
+    assert "连接池上限过小。" in combined
+
+
+def test_capture_time_scrubbing_blocks_secrets_in_claude_and_codex(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    cwd = tmp_path / "work" / "app"
+    openai_key = "sk-" + "proj" + "A1b2C3d4E5f6G7h8I9j0"
+    gh_token = "ghp_" + "Z" * 30
+    bearer_tok = "Kq8Zr2Lm5Np7Xw3Yt6V4"
+    private_ip = "10.42.88.19"
+    secret_pw = "SuperSecretPass99!"
+
+    _session(tmp_path / "claude" / "p1", "leaks", [
+        _claude_line(
+            "user",
+            f"连接 {private_ip} 失败，password: {secret_pw}，用了 {openai_key}",
+            str(cwd),
+        ),
+        _claude_line(
+            "assistant",
+            f"请轮换 {gh_token} 以及 Authorization: Bearer {bearer_tok}。",
+            str(cwd),
+        ),
+    ])
+
+    def codex_line(kind: str, payload: dict[str, object]) -> str:
+        return json.dumps(
+            {"type": kind, "timestamp": "2026-11-04T02:00:00Z", "payload": payload},
+            ensure_ascii=False,
+        ) + "\n"
+
+    _session(tmp_path / "codex", "leaks", [
+        codex_line("session_meta", {"id": "c-leak", "cwd": str(cwd), "thread_source": "user"}),
+        codex_line("response_item", {
+            "type": "message",
+            "role": "user",
+            "content": [{
+                "type": "input_text",
+                "text": f"测试 {private_ip} 携带 Bearer {bearer_tok} 和 {openai_key}",
+            }],
+        }),
+        codex_line("response_item", {
+            "type": "message",
+            "role": "assistant",
+            "content": [{
+                "type": "output_text",
+                "text": f"已撤销 {gh_token}，password: {secret_pw}",
+            }],
+        }),
+    ])
+
+    result = scan(config)
+    assert len(result.parts) == 2
+    batch = config.inbox / str(result.batch_id)
+    manifest = json.loads((batch / "manifest.json").read_text(encoding="utf-8"))
+    secrets = [openai_key, gh_token, bearer_tok, private_ip, secret_pw]
+
+    for entry in manifest["parts"]:
+        assert entry["cwd"] == str(cwd)
+        assert Path(entry["file"]).exists()
+        digest = (batch / entry["digest"]).read_text(encoding="utf-8")
+        for secret in secrets:
+            assert secret not in digest
+        assert "‹已遮›" in digest
+
+    for part in result.parts:
+        for secret in secrets:
+            assert secret not in part.text
