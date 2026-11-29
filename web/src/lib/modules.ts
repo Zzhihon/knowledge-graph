@@ -8,11 +8,12 @@ import type { ComponentType } from 'react'
 import {
   Zap, List, LayoutGrid, FlaskConical, Search, Share2, Boxes, GitMerge, LayoutDashboard, AlertTriangle, Rss,
   Play, Library, Briefcase, GraduationCap, Inbox, Workflow, ClipboardCheck, Home, Server, Globe, Package,
-  Siren, FolderKanban, FileText,
+  Siren, FolderKanban, FileText, Brain,
 } from 'lucide-react'
 import HubView from '../views/HubView'
 import RulesRunsView from '../views/RulesRunsView'
 import EvalLabelView from '../views/EvalLabelView'
+import MemoryView from '../views/MemoryView'
 import OverviewView from '../views/OverviewView'
 import ServicesView from '../views/ServicesView'
 import EgressView from '../views/EgressView'
@@ -54,6 +55,8 @@ export const MODULES: Module[] = [
   { id: 'lab', group: '知识', label: '实验', icon: FlaskConical, status: 'live', shell: 'reading' },
   { id: 'eval', group: '知识', label: '评测', icon: ClipboardCheck, status: 'live', issue: 8, view: EvalLabelView, shell: 'reading',
     blurb: '审核检索评测集' },
+  { id: 'memory', group: '知识', label: '记忆审核', icon: Brain, status: 'live', view: MemoryView, shell: 'reading',
+    blurb: '审核跨宿主候选记忆、争议与 L0 核心规则' },
 
   { id: 'hub', group: '自动化', label: '中台', icon: Inbox, status: 'live', issue: 8, view: HubView, shell: 'reading',
     blurb: '待处理卡片、花费和处理过的卡片' },

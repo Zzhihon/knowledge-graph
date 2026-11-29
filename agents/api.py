@@ -12,7 +12,37 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from agents.api_routes import stats, search, quiz, health, graph, export, ingest, sync, conversations, entries, distill, problems, rss, domains, interview, course_knowledge, url_ingest, integrate, library, plane, hub, eval_label, artifacts, egress, services, sessions, overview, incidents
+from agents.api_routes import (
+    artifacts,
+    conversations,
+    course_knowledge,
+    distill,
+    domains,
+    egress,
+    entries,
+    eval_label,
+    export,
+    graph,
+    health,
+    hub,
+    incidents,
+    ingest,
+    integrate,
+    interview,
+    library,
+    memory,
+    overview,
+    plane,
+    problems,
+    quiz,
+    rss,
+    search,
+    services,
+    sessions,
+    stats,
+    sync,
+    url_ingest,
+)
 
 app = FastAPI(title="Knowledge Graph API", version="0.1.0")
 
@@ -53,6 +83,7 @@ app.include_router(services.router, prefix="/api")
 app.include_router(sessions.router, prefix="/api")
 app.include_router(overview.router, prefix="/api")
 app.include_router(incidents.router, prefix="/api")
+app.include_router(memory.router, prefix="/api")
 
 # Serve built frontend in production (must be last so /api routes take priority)
 _static_dir = Path(__file__).parent / "static"
