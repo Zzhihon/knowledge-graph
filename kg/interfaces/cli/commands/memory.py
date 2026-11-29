@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import click
 
+from kg.memory.dreaming import format_dream_autoloop, run_dream
 from kg.memory.importers import import_candidates, scan_claude_memories, scan_codex_memories
 from kg.memory.model import (
     MEMORY_KINDS,
@@ -900,6 +901,119 @@ def memory_worker(
         f"（成功 {run_report.succeeded}，重试 {run_report.failed}，"
         f"死信 {run_report.dead_lettered}，租约冲突 {run_report.fenced}）。"
     )
+
+
+@memory_group.command(name="dream")
+@click.option(
+    "--apply",
+    "apply_changes",
+    is_flag=True,
+    default=False,
+    help="应用安全降级、争议标记与技能草案落盘（默认 dry-run 只读预演）",
+)
+@click.option(
+    "--consolidate/--no-consolidate",
+    default=True,
+    show_default=True,
+    help="是否执行同边界去重与冲突检测",
+)
+@click.option(
+    "--demote-stale/--no-demote-stale",
+    default=True,
+    show_default=True,
+    help="是否将过期且未置顶的活跃 L0 记忆自动降级为 L1",
+)
+@click.option(
+    "--propose-skills/--no-propose-skills",
+    default=True,
+    show_default=True,
+    help="是否聚类 10-Experience / 03-Debug 生成脱敏 SKILL.md 草案",
+)
+@click.option(
+    "--min-cluster",
+    type=int,
+    default=3,
+    show_default=True,
+    help="生成 Skill 草案所需的最小同标签条目数",
+)
+@click.option(
+    "--autoloop",
+    is_flag=True,
+    default=False,
+    help="按 agent-autoloop 单行回执格式输出",
+)
+@click.option("--json", "as_json", is_flag=True, default=False, help="以 JSON 格式输出")
+@_vault_db_options
+@click.pass_context
+def memory_dream(
+    ctx: click.Context,
+    apply_changes: bool,
+    consolidate: bool,
+    demote_stale: bool,
+    propose_skills: bool,
+    min_cluster: int,
+    autoloop: bool,
+    as_json: bool,
+    vault: Path | None,
+    db: Path | None,
+) -> None:
+    """离线记忆整理（Dreaming）：过期 L0 降级、冲突标争议、L0 晋升建议与技能草案。"""
+    resolved_vault, resolved_db = _resolve_vault_and_db(ctx, vault, db)
+    report = run_dream(
+        resolved_vault,
+        db_path=resolved_db,
+        dry_run=not apply_changes,
+        consolidate=consolidate,
+        demote_stale=demote_stale,
+        propose_skills=propose_skills,
+        min_cluster=min_cluster,
+        actor="cli",
+    )
+    if as_json:
+        _echo_json(report.to_dict())
+        return
+    if autoloop:
+        click.echo(format_dream_autoloop(report))
+        return
+
+    mode_label = (
+        "已应用（--apply）"
+        if apply_changes
+        else "预演模式（dry-run，只读未写入；加 --apply 执行落盘）"
+    )
+    click.echo(
+        f"Dreaming {mode_label}：过期 L0 降级 {len(report.demotions)}，"
+        f"L0 晋升建议 {len(report.promotion_proposals)}，"
+        f"重复建议 {len(report.duplicates)}，"
+        f"冲突 {len(report.conflicts)}，"
+        f"技能草案 {len(report.skill_proposals)}。"
+    )
+    for d in report.demotions:
+        state = "已降级" if d.applied else "待降级"
+        click.echo(f"  [降级/{state}] {d.memory_id} <{d.boundary} | {d.scope}>: {d.content}")
+    for p in report.promotion_proposals:
+        click.echo(
+            f"  [L0 晋升建议] {p.memory_id} <{p.boundary} | {p.scope}> "
+            f"(独立会话={p.independent_sources}, pinned={p.pinned}): {p.content}"
+            f" -> 请人工运行 kg memory confirm {p.memory_id} --l0"
+        )
+    for dup in report.duplicates:
+        click.echo(
+            f"  [重复建议] 保留 {dup.keep_id} / 重复 {dup.duplicate_id} "
+            f"<{dup.boundary} | {dup.scope}> ({dup.reason})"
+        )
+    for conf in report.conflicts:
+        flag_note = f" [已标争议: {conf.flagged_id}]" if conf.flagged_id else ""
+        click.echo(
+            f"  [冲突]{flag_note} {conf.item_a_id} <-> {conf.item_b_id} "
+            f"<{conf.boundary} | {conf.scope}> ({conf.reason})"
+        )
+    for sk in report.skill_proposals:
+        state = "已写入" if sk.written else "预演"
+        click.echo(
+            f"  [技能草案/{state}] {sk.slug} (tag={sk.trigger_tag}, "
+            f"{len(sk.entry_ids)} 篇) -> {sk.path}"
+        )
 
 
 if __name__ == "__main__":

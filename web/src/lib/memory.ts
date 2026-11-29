@@ -170,6 +170,124 @@ export interface AddMemoryPayload {
   valid_until?: string | null
 }
 
+export interface DreamDemotion {
+  memory_id: string
+  boundary: string
+  scope: string
+  content: string
+  review_after: number
+  review_after_iso: string | null
+  applied: boolean
+}
+
+export interface DreamPromotionProposal {
+  memory_id: string
+  boundary: string
+  scope: string
+  kind: MemoryKind
+  content: string
+  independent_sources: number
+  pinned: boolean
+  reason: string
+  status: string
+}
+
+export interface DreamDuplicateProposal {
+  boundary: string
+  scope: string
+  kind: MemoryKind
+  keep_id: string
+  duplicate_id: string
+  similarity: number
+  reason: string
+  keep_content: string
+  duplicate_content: string
+}
+
+export interface DreamConflictProposal {
+  boundary: string
+  scope: string
+  kind: MemoryKind
+  item_a_id: string
+  item_b_id: string
+  item_a_content: string
+  item_b_content: string
+  reason: string
+  similarity: number
+  flagged_id: string | null
+}
+
+export interface DreamSkillProposalSummary {
+  slug: string
+  title: string
+  path: string
+  trigger_tag: string
+  entry_ids: string[]
+  entry_titles: string[]
+  written: boolean
+}
+
+export interface DreamReportCounts {
+  demotions: number
+  promotion_proposals: number
+  duplicates: number
+  conflicts: number
+  skill_proposals: number
+  errors: number
+}
+
+export interface DreamReport {
+  ran_at: number
+  ran_at_iso: string | null
+  dry_run: boolean
+  boundaries_scanned: string[]
+  counts: DreamReportCounts
+  demotions: DreamDemotion[]
+  promotion_proposals: DreamPromotionProposal[]
+  duplicates: DreamDuplicateProposal[]
+  conflicts: DreamConflictProposal[]
+  skill_proposals: DreamSkillProposalSummary[]
+  errors: string[]
+}
+
+export interface DreamLatestResponse {
+  report: DreamReport | null
+}
+
+export interface DreamRunPayload {
+  apply?: boolean
+  consolidate?: boolean
+  demote_stale?: boolean
+  propose_skills?: boolean
+  min_cluster?: number
+}
+
+export interface DreamRunResponse {
+  ok: boolean
+  report: DreamReport
+}
+
+export interface SkillProposalItem {
+  slug: string
+  name: string
+  title: string
+  description: string
+  status: string
+  generated_by: string
+  trigger_tag: string
+  source_entries: string[]
+  path: string
+  updated_at: number
+  updated_at_iso: string | null
+  preview: string
+  content: string
+}
+
+export interface SkillProposalsResponse {
+  proposals: SkillProposalItem[]
+  count: number
+}
+
 export class MemoryApiError extends Error {
   status: number
 
@@ -292,6 +410,18 @@ export function addMemory(body: AddMemoryPayload): Promise<MemoryWriteResponse> 
   return callApi<MemoryWriteResponse>('POST', '/items', body)
 }
 
+export function fetchDreamLatest(): Promise<DreamLatestResponse> {
+  return callApi<DreamLatestResponse>('GET', '/dream/latest')
+}
+
+export function runDream(body: DreamRunPayload = {}): Promise<DreamRunResponse> {
+  return callApi<DreamRunResponse>('POST', '/dream/run', body)
+}
+
+export function fetchSkillProposals(): Promise<SkillProposalsResponse> {
+  return callApi<SkillProposalsResponse>('GET', '/skill-proposals')
+}
+
 export const KIND_LABEL: Record<MemoryKind, string> = {
   preference: '偏好',
   rule: '规则',
@@ -318,6 +448,8 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   add: '新增生效',
   propose: '提议候选',
   import: '单向导入',
+  extract: '影子抽取',
+  extract_origin_attached: '追加独立来源',
   confirm: '确认生效',
   reject: '拒绝并立墓碑',
   correct: '修订新版本',
@@ -325,6 +457,9 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   forget_hard: '永久删除',
   restore: '恢复生效',
   resurrection_blocked: '墓碑拦截复活',
+  flag_stale: '过期巡检',
+  auto_demote_l0: '自动降级 L0→L1',
+  dream_flag_disputed: 'Dreaming 标记争议',
 }
 
 export function formatDateTime(iso: string | null | undefined, fallbackTs?: number | null): string {

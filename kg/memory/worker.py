@@ -1,10 +1,12 @@
 """Persistent SQLite job queue worker and autoloop integration for `kg.memory`.
 
-Supports three idempotent, lease-fenced job types:
+Supports four idempotent, lease-fenced job types:
 - `ingest_proposals`: validates and ingests a `proposals.json` batch via `ingest_proposals`.
 - `index_digests`: incrementally indexes scrubbed capture digests into L2 `session_digest`.
 - `flag_stale`: audits active L0 memories past `review_after` and records an audit event
   (never deletes or mutates memories; `l0_snapshot` already hides stale entries).
+- `dream`: runs offline consolidation, stale non-pinned L0 demotion, L0 promotion proposals
+  (suggestions only), and scrubbed `SKILL.md` proposal drafting via `run_dream`.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kg.memory.dreaming import run_dream
 from kg.memory.model import VersionConflictError
 from kg.memory.proposals import ingest_proposals
 from kg.memory.service import MemoryService
@@ -347,6 +350,40 @@ def run_worker_once(
                         payload=payload,
                         now_ts=now_fn(),
                     )
+                elif job_type == "dream":
+                    raw_min_cluster = payload.get("min_cluster", 3)
+                    min_cluster = (
+                        int(raw_min_cluster)
+                        if isinstance(raw_min_cluster, int)
+                        and not isinstance(raw_min_cluster, bool)
+                        else 3
+                    )
+                    dream_kwargs: dict[str, Any] = {
+                        "db_path": resolved_db,
+                        "dry_run": bool(payload.get("dry_run", False)),
+                        "consolidate": bool(payload.get("consolidate", True)),
+                        "demote_stale": bool(payload.get("demote_stale", True)),
+                        "propose_skills": bool(payload.get("propose_skills", True)),
+                        "min_cluster": max(1, min_cluster),
+                        "clock": now_fn,
+                        "lease": lease_tuple,
+                        "actor": "worker",
+                    }
+                    raw_cos = payload.get("cosine_threshold")
+                    if isinstance(raw_cos, (int, float)) and not isinstance(raw_cos, bool):
+                        dream_kwargs["cosine_threshold"] = float(raw_cos)
+                    raw_jac = payload.get("jaccard_threshold")
+                    if isinstance(raw_jac, (int, float)) and not isinstance(raw_jac, bool):
+                        dream_kwargs["jaccard_threshold"] = float(raw_jac)
+                    dream_report = run_dream(resolved_vault, **dream_kwargs)
+                    complete_job(
+                        conn,
+                        job_id,
+                        lease_owner=worker_owner,
+                        lease_generation=lease_gen,
+                        now=now_fn(),
+                    )
+                    summary = dream_report.to_dict()
                 else:
                     raise ValueError(f"不支持的任务类型：{job_type!r}")
             except VersionConflictError as exc:
