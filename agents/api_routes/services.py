@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 
 from agents.api_routes.plane import _conn
 from agents.local_guard import require_local
@@ -166,11 +167,42 @@ def build_fares(conn: sqlite3.Connection, now: int | None = None) -> list[dict[s
                         "price": price, "platform": f.get("platform"),
                         "flight_no": f.get("flight_no"), "fetched_at": f.get("fetched_at"),
                         "gap": (price - budget) if price is not None and budget else None,
+                        "links": (route.get("links") or {}).get(f"{dep}|{ret}", []),
                         "trend": sorted([h, p] for h, p in hourly.get(key, {}).items()),
                     })
     out.sort(key=lambda x: (x["gap"] is None, x["gap"] if x["gap"] is not None else 0,
                             x["depart"], x["label"]))
     return out
+
+
+class BudgetIn(BaseModel):
+    """One combo (service + from/to/depart/return) or every route of the service (`all`)."""
+    service: str = Field(min_length=1, max_length=200)
+    budget: float = Field(ge=0, le=200000)  # 每人含税总价；往返=往返总价；0=取消
+    all: bool = False
+    from_: str = Field("", alias="from", max_length=3)
+    to: str = Field("", max_length=3)
+    depart: str = Field("", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
+    ret: str = Field("", alias="return", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
+
+
+@router.post("/fares/budget", dependencies=[Depends(require_local)])
+def post_fare_budget(body: BudgetIn, conn: Conn) -> dict[str, Any]:
+    """Set a watched route's threshold on the remote app, then collect once so the card shows
+    it now instead of in 5 minutes. The remote app's own save path writes its config."""
+    from kg.infrastructure.config.loader import load_config
+    from kg.plane.collectors import CollectContext, run_collector
+    from kg.plane.collectors.remote import RemoteCollector, set_budget
+
+    if not body.all and not (body.from_ and body.to and body.depart):
+        raise HTTPException(status_code=422, detail="要么 all，要么给齐 from、to、depart")
+    vault = load_config().vault_path
+    answer = set_budget(vault, body.service, body.budget, fc=body.from_, tc=body.to,
+                        depart=body.depart, ret=body.ret, all_routes=body.all)
+    if not answer.get("ok"):
+        raise HTTPException(status_code=502, detail=str(answer.get("err") or "没改成"))
+    run_collector(conn, RemoteCollector(), ctx=CollectContext(now=int(time.time()), vault=vault))
+    return {"ok": True, "changed": answer.get("changed", 0), "fares": build_fares(conn)}
 
 
 @router.get("")
