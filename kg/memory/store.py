@@ -246,6 +246,48 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
         END
         """,
     ),
+    (
+        """
+        CREATE TABLE memory_job_v3 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_type TEXT NOT NULL CHECK (
+                job_type IN ('ingest_proposals', 'index_digests', 'flag_stale', 'dream')
+            ),
+            payload TEXT NOT NULL DEFAULT '{}',
+            idempotency_key TEXT UNIQUE,
+            status TEXT NOT NULL DEFAULT 'queued' CHECK (
+                status IN ('queued', 'leased', 'done', 'dead_letter')
+            ),
+            lease_owner TEXT,
+            lease_generation INTEGER NOT NULL DEFAULT 0,
+            lease_until INTEGER,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            max_attempts INTEGER NOT NULL DEFAULT 3,
+            available_at INTEGER NOT NULL,
+            last_error TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+        """,
+        """
+        INSERT INTO memory_job_v3 (
+            id, job_type, payload, idempotency_key, status,
+            lease_owner, lease_generation, lease_until,
+            attempts, max_attempts, available_at,
+            last_error, created_at, updated_at
+        )
+        SELECT
+            id, job_type, payload, idempotency_key, status,
+            lease_owner, lease_generation, lease_until,
+            attempts, max_attempts, available_at,
+            last_error, created_at, updated_at
+        FROM memory_job
+        """,
+        "DROP TABLE memory_job",
+        "ALTER TABLE memory_job_v3 RENAME TO memory_job",
+        "CREATE INDEX idx_memory_job_status_available ON memory_job(status, available_at)",
+        "CREATE INDEX idx_memory_job_status_lease ON memory_job(status, lease_until)",
+    ),
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)

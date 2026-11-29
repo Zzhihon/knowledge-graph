@@ -22,6 +22,12 @@ from pydantic import BaseModel, Field
 
 from agents.local_guard import require_local, require_same_origin_json
 from kg.memory.boundaries import load_boundaries_config
+from kg.memory.dreaming import (
+    list_skill_proposals,
+    load_latest_dream,
+    promote_active_memory_to_l0,
+    run_dream,
+)
 from kg.memory.model import (
     MEMORY_KINDS,
     MEMORY_STATUSES,
@@ -319,6 +325,19 @@ def get_l0_preview(
     }
 
 
+@router.get("/dream/latest")
+def get_latest_dream(vault: VaultDep) -> dict[str, Any]:
+    """Return the latest saved Dreaming report (read-only, never creates DB/files)."""
+    return {"report": load_latest_dream(vault)}
+
+
+@router.get("/skill-proposals")
+def get_skill_proposals(vault: VaultDep) -> dict[str, Any]:
+    """List scrubbed `SKILL.md` proposal drafts under `.kg/memory/skill-proposals/`."""
+    proposals = list_skill_proposals(vault)
+    return {"proposals": proposals, "count": len(proposals)}
+
+
 # ── Mutating endpoints (`require_same_origin_json`) ───────────────────────────────────────────
 
 
@@ -355,6 +374,14 @@ class AddMemoryBody(BaseModel):
     evidence_ref: str | None = None
     valid_from: str | None = None
     valid_until: str | None = None
+
+
+class RunDreamBody(BaseModel):
+    apply: bool = False
+    consolidate: bool = True
+    demote_stale: bool = True
+    propose_skills: bool = True
+    min_cluster: int = Field(3, ge=1, le=50)
 
 
 def _ensure_db_exists_for_item(svc: MemoryService, memory_id: str) -> None:
@@ -399,6 +426,23 @@ def confirm_memory_item(
             pinned=req.pinned,
             actor="web",
         )
+    except VersionConflictError as exc:
+        if (
+            req.promote_l0
+            and _clean_optional_str(req.supersedes_id) is None
+            and "当前状态为 'active'" in str(exc)
+        ):
+            try:
+                record = promote_active_memory_to_l0(
+                    svc,
+                    memory_id,
+                    pinned=req.pinned,
+                    actor="web",
+                )
+            except Exception as inner_exc:
+                _raise_domain_error(inner_exc)
+        else:
+            _raise_domain_error(exc)
     except Exception as exc:
         _raise_domain_error(exc)
     return {"ok": True, "item": _serialize_record(record, svc.now())}
@@ -470,3 +514,27 @@ def restore_memory_item(memory_id: str, svc: ServiceDep) -> dict[str, Any]:
     except Exception as exc:
         _raise_domain_error(exc)
     return {"ok": True, "item": _serialize_record(record, svc.now())}
+
+
+@router.post("/dream/run", dependencies=write)
+def run_memory_dream(
+    vault: VaultDep,
+    svc: ServiceDep,
+    body: RunDreamBody | None = None,
+) -> dict[str, Any]:
+    """Run Dreaming in read-only dry-run (default) or apply mode."""
+    req = body or RunDreamBody()
+    try:
+        report = run_dream(
+            vault,
+            db_path=svc.db_path,
+            dry_run=not req.apply,
+            consolidate=req.consolidate,
+            demote_stale=req.demote_stale,
+            propose_skills=req.propose_skills,
+            min_cluster=req.min_cluster,
+            actor="web",
+        )
+    except Exception as exc:
+        _raise_domain_error(exc)
+    return {"ok": True, "report": report.to_dict()}

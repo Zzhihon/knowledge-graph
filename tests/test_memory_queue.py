@@ -169,11 +169,11 @@ def test_migration_v1_to_v2_preserves_existing_data_and_adds_v2_tables(tmp_path:
     finally:
         ro.close()
 
-    # Opening via connect_rw upgrades v1 -> v2 atomically.
+    # Opening via connect_rw upgrades v1 -> latest schema atomically.
     conn = connect_rw(db)
     try:
-        assert SCHEMA_VERSION == 2
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert SCHEMA_VERSION >= 2
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
 
         kept = conn.execute(
             "SELECT id, content FROM memory_item WHERE id = 'mem-v1-keep'"

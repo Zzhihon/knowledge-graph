@@ -696,3 +696,175 @@ def test_disputed_confirm_supersedes_and_cwd_l0_preview(
     denied_cwd = client.get(f"/api/memory/l0-preview?cwd={outside_dir}", headers=LOCAL_HEADERS)
     assert denied_cwd.status_code == 403
 
+
+# ── Dreaming & Skill Proposals endpoints ──────────────────────────────────────────────────────
+
+
+def test_dream_endpoints_security_guards_and_empty_state(env: dict[str, Any]) -> None:
+    client: TestClient = env["client"]
+    db: Path = env["db"]
+    assert not db.exists()
+
+    # Non-loopback host blocked with 403 on GET endpoints too.
+    bad_host = {"host": "attacker.example.com"}
+    assert client.get("/api/memory/dream/latest", headers=bad_host).status_code == 403
+    assert client.get("/api/memory/skill-proposals", headers=bad_host).status_code == 403
+
+    # Empty state returns clean 200 without creating memory.db.
+    latest = client.get("/api/memory/dream/latest", headers=LOCAL_HEADERS)
+    assert latest.status_code == 200
+    assert latest.json() == {"report": None}
+
+    skills = client.get("/api/memory/skill-proposals", headers=LOCAL_HEADERS)
+    assert skills.status_code == 200
+    assert skills.json() == {"proposals": [], "count": 0}
+    assert not db.exists()
+
+    # POST /api/memory/dream/run enforces require_same_origin_json (403/415).
+    no_origin = client.post(
+        "/api/memory/dream/run",
+        headers={**LOCAL_HEADERS, "content-type": "application/json"},
+        json={"apply": False},
+    )
+    assert no_origin.status_code == 403
+
+    foreign_origin = client.post(
+        "/api/memory/dream/run",
+        headers={
+            **LOCAL_HEADERS,
+            "origin": "https://evil.example.com",
+            "content-type": "application/json",
+        },
+        json={"apply": False},
+    )
+    assert foreign_origin.status_code == 403
+
+    plain_ct = client.post(
+        "/api/memory/dream/run",
+        headers={**LOCAL_HEADERS, "origin": ORIGIN, "content-type": "text/plain"},
+        content="apply=true",
+    )
+    assert plain_ct.status_code == 415
+
+    # Dry-run POST succeeds without creating memory.db or latest.json.
+    dry = client.post(
+        "/api/memory/dream/run",
+        headers=SAME_ORIGIN_JSON,
+        json={"apply": False},
+    )
+    assert dry.status_code == 200
+    dry_body = dry.json()
+    assert dry_body["ok"] is True
+    assert dry_body["report"]["dry_run"] is True
+    assert not db.exists()
+    assert client.get("/api/memory/dream/latest", headers=LOCAL_HEADERS).json() == {"report": None}
+
+
+def test_dream_run_apply_latest_skill_proposals_and_one_click_l0_promotion(
+    env: dict[str, Any],
+) -> None:
+    client: TestClient = env["client"]
+    svc: MemoryService = env["svc"]
+    vault: Path = env["vault"]
+    past_ts = int(time.time()) - 3600
+
+    # 1. Seed expired non-pinned L0 memory, conflict pair, and active pinned L1 promotion candidate.
+    stale_l0 = svc.add(
+        "Temporary migration freeze notice",
+        kind="fact",
+        boundary="personal",
+        promote_l0=True,
+        pinned=False,
+        review_after=past_ts,
+    )
+    svc.add(
+        "Use ruff for Python formatting",
+        kind="rule",
+        boundary="personal",
+        canonical_key="py.formatter",
+    )
+    conflict_cand = svc.propose(
+        "Use black for Python formatting",
+        kind="rule",
+        boundary="personal",
+        canonical_key="py.formatter",
+    )
+    pinned_l1 = svc.add(
+        "Keep API error messages actionable",
+        kind="preference",
+        boundary="personal",
+        promote_l0=False,
+        pinned=True,
+    )
+
+    # 2. Seed 3 experience/debug entries sharing a meaningful tag + a synthetic secret to scrub.
+    for idx in range(3):
+        entry_file = vault / "10-Experience" / f"xp-2026110{idx}-fastapi-guard.md"
+        entry_file.parent.mkdir(parents=True, exist_ok=True)
+        entry_meta = {
+            "id": f"xp-2026110{idx}-fastapi-guard",
+            "title": f"FastAPI 本地安全门禁实践 {idx}",
+            "type": "experience",
+            "tags": ["fastapi-guard", "experience"],
+            "status": "validated",
+        }
+        secret_line = f"- 切勿泄露凭据：{'token'}={SYNTHETIC_API_KEY}\n"
+        entry_body = (
+            "## 做法\n"
+            f"- 为所有写路由挂载 require_same_origin_json 依赖（案例 {idx}）。\n"
+            f"{secret_line}"
+        )
+        entry_file.write_text(
+            "---\n" + yaml.safe_dump(entry_meta, allow_unicode=True) + "---\n\n" + entry_body,
+            encoding="utf-8",
+        )
+
+    # 3. Run Dreaming in apply mode via API.
+    run_res = client.post(
+        "/api/memory/dream/run",
+        headers=SAME_ORIGIN_JSON,
+        json={"apply": True, "min_cluster": 3},
+    )
+    assert run_res.status_code == 200
+    report = run_res.json()["report"]
+    assert report["dry_run"] is False
+    assert [d["memory_id"] for d in report["demotions"]] == [stale_l0.id]
+    assert report["demotions"][0]["applied"] is True
+    assert [c["flagged_id"] for c in report["conflicts"]] == [conflict_cand.id]
+    assert [p["memory_id"] for p in report["promotion_proposals"]] == [pinned_l1.id]
+    assert len(report["skill_proposals"]) == 1
+    assert report["skill_proposals"][0]["slug"] == "fastapi-guard"
+    assert report["skill_proposals"][0]["written"] is True
+
+    # Pinned L1 was NEVER auto-promoted by Dreaming!
+    assert svc.get_memory(pinned_l1.id, boundary="personal").tier == "L1"
+
+    # 4. GET /api/memory/dream/latest returns the saved report.
+    latest_res = client.get("/api/memory/dream/latest", headers=LOCAL_HEADERS)
+    assert latest_res.status_code == 200
+    assert latest_res.json()["report"]["ran_at"] == report["ran_at"]
+    assert latest_res.json()["report"]["counts"]["demotions"] == 1
+
+    # 5. GET /api/memory/skill-proposals returns scrubbed SKILL.md metadata + body.
+    skills_res = client.get("/api/memory/skill-proposals", headers=LOCAL_HEADERS)
+    assert skills_res.status_code == 200
+    skills_data = skills_res.json()
+    assert skills_data["count"] == 1
+    proposal = skills_data["proposals"][0]
+    assert proposal["slug"] == "fastapi-guard"
+    assert proposal["status"] == "proposal"
+    assert proposal["path"] == ".kg/memory/skill-proposals/fastapi-guard/SKILL.md"
+    assert SYNTHETIC_API_KEY not in proposal["content"]
+    assert "## 适用场景" in proposal["content"]
+
+    # 6. Human one-click L0 promotion via POST /api/memory/items/{id}/confirm works for active L1.
+    promo_res = client.post(
+        f"/api/memory/items/{pinned_l1.id}/confirm",
+        headers=SAME_ORIGIN_JSON,
+        json={"promote_l0": True},
+    )
+    assert promo_res.status_code == 200
+    assert promo_res.json()["item"]["tier"] == "L0"
+    assert svc.get_memory(pinned_l1.id, boundary="personal").tier == "L0"
+
+
