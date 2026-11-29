@@ -13,7 +13,7 @@
 
 ## 双 MCP 安全边界
 
-- **`kg`（默认 `--profile readonly`）**：9 个纯只读工具（含 `memory_recall` / `memory_read`），SQLite 引擎级只读打开（`mode=ro` + `PRAGMA query_only=ON`），不修改任何库文件。
+- **`kg`（默认 `--profile readonly`）**：10 个纯只读工具（含 `memory_recall` / `memory_read` / `session_search`），SQLite 引擎级只读打开（`mode=ro` + `PRAGMA query_only=ON`），不修改任何库文件。
 - **`kg-memory`（独立 opt-in `--profile memory`）**：仅暴露 `memory_propose`（永远写入待审 `candidate` / `L1`，不自动生效、不进 L0，命中敏感词直接拒写）与 `memory_forget`（30 天可逆隐藏，不可跨边界）。生效确认与永久删除仅在 CLI（`kg memory confirm/add/correct/forget/restore`）完成。
 - 强烈建议在宿主配置中对 `kg-memory` 工具开启人工确认（如 Claude Code `permissions.ask` 覆盖 `mcp__kg-memory__*`，Codex 勿对其启用无确认自动批准），并可通过 `--cwd` 或环境变量 `KG_WORKSPACE_CWD` 将进程锁定到单一工作区信任边界。
 

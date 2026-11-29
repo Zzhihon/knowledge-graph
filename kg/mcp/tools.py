@@ -758,6 +758,50 @@ def memory_read(plane: Plane, id: str, cwd: str | None = None) -> dict[str, Any]
     return _memory_item_dict(rec)
 
 
+def session_search(
+    plane: Plane,
+    query: str,
+    cwd: str | None = None,
+    project: str | None = None,
+    source: str | None = None,
+    limit: int = 8,
+    max_chars: int = 2400,
+) -> dict[str, Any]:
+    """Read-only L2 scrubbed session digest search strictly inside caller's boundary."""
+    from kg.memory.model import MemoryError as KgMemoryError
+    from kg.memory.sessions_index import search_sessions
+
+    limit = max(1, min(int(limit or 8), 20))
+    max_chars = max(200, min(int(max_chars or 2400), 6000))
+    out: dict[str, Any] = {"query": query, "results": []}
+    try:
+        effective = plane.effective_cwd(cwd)
+        report = search_sessions(
+            query,
+            vault=plane.vault,
+            cwd=effective,
+            project=project,
+            source=source,
+            limit=limit,
+            max_chars=max_chars,
+            db_path=plane.memory_db,
+        )
+    except (KgMemoryError, ValueError) as exc:
+        out["error"] = _memory_error(exc)
+        return out
+    out.update({
+        "boundary": report.boundary,
+        "project": report.project,
+        "source": report.source,
+        "results": [h.to_dict() for h in report.hits],
+        "count": len(report.hits),
+        "total_chars": report.total_chars,
+        "max_chars": report.max_chars,
+        "truncated": report.truncated,
+    })
+    return out
+
+
 def memory_propose(
     plane: Plane,
     content: str,

@@ -408,3 +408,227 @@ def test_search_knowledge_v2_prefilter_and_get_entry_superseded_warning(tmp_path
     old_entry = tools.get_entry(plane, "ke-old-00")
     assert old_entry["status"] == "superseded"
     assert "superseded" in old_entry.get("warning", "")
+
+
+def test_phase2_agy_capture_to_session_search_proposals_web_confirm_and_tombstone_e2e(
+    tmp_path: Path,
+) -> None:
+    """Full Phase 2 closed loop across capture, worker, MCP session_search, web API, and L0."""
+    import sqlite3
+    from datetime import date, datetime
+    from zoneinfo import ZoneInfo
+
+    from fastapi.testclient import TestClient
+
+    from agents.api import app
+    from agents.api_routes import memory as memory_routes
+    from kg.capture.scan import AllowRoot, Budget, CaptureConfig, scan
+    from kg.memory.store import connect_rw, enqueue_job, transaction
+    from kg.memory.worker import enqueue_pending_proposals, run_worker_once
+
+    vault, personal_app, work_app, _, mem_db = _setup_workspace(tmp_path)
+    plane_db = vault / ".kg" / "plane" / "state.db"
+
+    # 1. Create synthetic AGY conversation_summaries.db + transcript.jsonl
+    agy_root = tmp_path / "agy-cli"
+    conv_id = "conv-agy-e2e-001"
+    t_path = agy_root / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+    t_path.parent.mkdir(parents=True)
+    summaries_db = agy_root / "conversation_summaries.db"
+    sconn = sqlite3.connect(str(summaries_db))
+    sconn.execute(
+        "CREATE TABLE conversation_summaries ("
+        "conversation_id TEXT PRIMARY KEY, workspace_uris TEXT NOT NULL, "
+        "parent_conversation_id TEXT NOT NULL DEFAULT '', nesting_depth INTEGER NOT NULL DEFAULT 0)"
+    )
+    sconn.execute(
+        "INSERT INTO conversation_summaries VALUES (?, ?, '', 0)",
+        (conv_id, json.dumps([personal_app.as_uri()])),
+    )
+    sconn.commit()
+    sconn.close()
+
+    fake_secret = "sk-" + "proj" + "Z9y8X7w6V5u4T3s2R1q0"
+    records = [
+        {
+            "type": "SYSTEM_MESSAGE",
+            "source": "SYSTEM",
+            "created_at": "2026-11-29T01:00:00Z",
+            "content": "<kg-brief snapshot=deadbeef boundary=personal>旧注入规则</kg-brief>",
+        },
+        {
+            "type": "USER_INPUT",
+            "source": "USER_EXPLICIT",
+            "created_at": "2026-11-29T01:05:00Z",
+            "content": (
+                "<kg-brief snapshot=deadbeef boundary=personal>不应回流</kg-brief>\n"
+                f"请记住：以后发版前必须执行零停机冒烟检查；另外旧密钥 {fake_secret} 不要留存。"
+            ),
+        },
+        {
+            "type": "PLANNER_RESPONSE",
+            "source": "MODEL",
+            "created_at": "2026-11-29T01:06:00Z",
+            "content": "明白，已核实零停机冒烟检查流程，并忽略敏感密钥。",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest -q"}}],
+        },
+    ]
+    t_path.write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in records) + "\n",
+        encoding="utf-8",
+    )
+    old_mtime = datetime(2026, 11, 29, 9, 10, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp()
+    os.utime(t_path, (old_mtime, old_mtime))
+
+    cap_cfg = CaptureConfig(
+        root=vault / ".kg" / "capture",
+        sources={"agy": agy_root / "brain"},
+        allow=(AllowRoot(personal_app.parent, container=True, exact=False),),
+        deny=(),
+        start_date=date(2026, 11, 1),
+        budget=Budget(min_user_chars=10, idle_minutes=5),
+    )
+    scan_res = scan(cap_cfg, now=datetime(2026, 11, 29, 10, 0, tzinfo=ZoneInfo("Asia/Shanghai")))
+    assert scan_res.batch_id is not None
+    batch_dir = cap_cfg.inbox / scan_res.batch_id
+    digest_files = [p for p in batch_dir.glob("*.md") if p.name != "result.md"]
+    assert len(digest_files) == 1
+    digest_text = digest_files[0].read_text(encoding="utf-8")
+    assert "零停机冒烟检查" in digest_text
+    assert fake_secret not in digest_text
+    assert "不应回流" not in digest_text
+    assert "旧注入规则" not in digest_text
+
+    # 2. Write shadow proposals.json (1 assistant-only rejected, 1 user-origin accepted)
+    proposals_payload = {
+        "batch_id": scan_res.batch_id,
+        "proposals": [
+            {
+                "content": "助手自行猜测的规则不应入库",
+                "kind": "rule",
+                "cwd": str(personal_app),
+                "origins": [{"source": "agy", "session_id": conv_id, "role": "assistant"}],
+            },
+            {
+                "content": "发版前必须执行零停机冒烟检查",
+                "kind": "rule",
+                "cwd": str(personal_app),
+                "canonical_key": "rule.release.zero_downtime_smoke",
+                "origins": [
+                    {
+                        "source": "agy",
+                        "session_id": conv_id,
+                        "locator": f"0-{t_path.stat().st_size}",
+                        "role": "user",
+                    }
+                ],
+            },
+        ],
+    }
+    (batch_dir / "proposals.json").write_text(
+        json.dumps(proposals_payload, ensure_ascii=False), encoding="utf-8",
+    )
+
+    # 3. Enqueue inbox proposals + index_digests and run worker once
+    enq = enqueue_pending_proposals(vault, db_path=mem_db)
+    assert enq.enqueued == 1
+    conn = connect_rw(mem_db)
+    try:
+        with transaction(conn):
+            enqueue_job(conn, job_type="index_digests", payload={}, idempotency_key="idx-e2e-1")
+    finally:
+        conn.close()
+    wrep = run_worker_once(vault, db_path=mem_db, max_jobs=10)
+    assert wrep.succeeded == 2 and wrep.failed == 0
+
+    # 4. Real stdio `kg` MCP `session_search` finds scrubbed AGY digest in personal boundary only
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    ro_proc = subprocess.Popen(
+        [sys.executable, "-m", "kg.interfaces.cli.commands.mcp", "serve",
+         "--profile", "readonly", "--vault", str(vault), "--db", str(plane_db),
+         "--memory-db", str(mem_db), "--cwd", str(personal_app)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        text=True, cwd=ROOT, env=env,
+    )
+    try:
+        _rpc(ro_proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "e2e-p2", "version": "0"}}})
+        _rpc(ro_proc, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+        ss_reply = _rpc(ro_proc, {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": "session_search",
+            "arguments": {"query": "零停机冒烟检查", "source": "agy"},
+        }})
+        assert ss_reply
+        ss_data = json.loads(ss_reply["result"]["content"][0]["text"])
+        assert ss_data["count"] == 1
+        assert ss_data["results"][0]["session_id"] == conv_id
+        assert fake_secret not in json.dumps(ss_data)
+
+        # Work boundary gets zero personal digests
+        w_plane = tools.Plane(vault=vault, db=plane_db, cwd=work_app,
+                              pinned_cwd=work_app, memory_db=mem_db)
+        w_ss = tools.session_search(w_plane, "零停机冒烟检查")
+        assert w_ss["results"] == []
+
+        # 5. Confirm via kg-web FastAPI `/api/memory/items/{id}/confirm` -> appears in L0 brief
+        app.dependency_overrides[memory_routes.memory_vault_path] = lambda: vault
+        app.dependency_overrides[memory_routes.memory_db_override] = lambda: mem_db
+        try:
+            client = TestClient(app, base_url="http://127.0.0.1:8765")
+            listed = client.get("/api/memory/items", params={"status": "candidate"})
+            assert listed.status_code == 200
+            cands = listed.json()["items"]
+            assert len(cands) == 1
+            cand_id = cands[0]["id"]
+            assert "零停机冒烟检查" in cands[0]["content"]
+
+            headers = {
+                "Origin": "http://127.0.0.1:8765",
+                "Content-Type": "application/json",
+            }
+            conf = client.post(
+                f"/api/memory/items/{cand_id}/confirm",
+                json={"promote_l0": True},
+                headers=headers,
+            )
+            assert conf.status_code == 200
+        finally:
+            app.dependency_overrides.pop(memory_routes.memory_vault_path, None)
+            app.dependency_overrides.pop(memory_routes.memory_db_override, None)
+
+        assert "零停机冒烟检查" in brief.run(vault, plane_db, personal_app, memory_db=mem_db)
+
+        # 6. Forget via kg-memory -> hides L0/recall, excludes L2 origin, blocks resurrection!
+        p_plane = tools.Plane(vault=vault, db=plane_db, cwd=personal_app,
+                              pinned_cwd=personal_app, memory_db=mem_db)
+        fgt = tools.memory_forget(p_plane, cand_id, reason="撤回测试")
+        assert fgt["memory"]["status"] == "suppressed"
+        assert brief.run(vault, plane_db, personal_app, memory_db=mem_db) == ""
+
+        ss_after = _rpc(ro_proc, {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+            "name": "session_search", "arguments": {"query": "零停机冒烟检查"},
+        }})
+        assert ss_after
+        assert json.loads(ss_after["result"]["content"][0]["text"])["results"] == []
+
+        # Re-enqueuing proposals job cannot resurrect the forgotten memory
+        conn = connect_rw(mem_db)
+        try:
+            with transaction(conn):
+                enqueue_job(
+                    conn,
+                    job_type="ingest_proposals",
+                    payload={"path": str(batch_dir / "proposals.json")},
+                    idempotency_key="resurrect-attempt-1",
+                )
+        finally:
+            conn.close()
+        wrep2 = run_worker_once(vault, db_path=mem_db, max_jobs=5)
+        assert wrep2.succeeded == 1
+        assert brief.run(vault, plane_db, personal_app, memory_db=mem_db) == ""
+    finally:
+        ro_proc.terminate()
+        ro_proc.wait(timeout=10)
+

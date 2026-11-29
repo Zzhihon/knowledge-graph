@@ -18,6 +18,7 @@ TOOLS = (
     "get_entry",
     "memory_recall",
     "memory_read",
+    "session_search",
     "project_status",
     "recent_sessions",
     "plane_health",

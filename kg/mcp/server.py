@@ -1,8 +1,8 @@
 """`kg mcp serve`: dual-profile local MCP server over stdio for Claude Code / Codex / AGY.
 
 Two strictly separated profiles:
-- `readonly` (default, server name `kg`): 9 engine-level read-only tools over the control plane,
-  knowledge vault, and atomic operational memory (`connect_ro` / `connect_readonly`); never writes.
+- `readonly` (default, server name `kg`): 10 engine-level read-only tools over the control plane,
+  knowledge vault, atomic memory, and L2 session digests (`connect_ro` / `connect_readonly`).
 - `memory` (opt-in, server name `kg-memory`): ONLY `memory_propose` (always creates `candidate` /
   `L1`, never auto-activates or promotes to L0) and `memory_forget` (reversible 30-day `suppressed`,
   never hard-deletes). Human confirmation (`kg memory confirm`) is NEVER exposed over MCP.
@@ -29,6 +29,7 @@ INSTRUCTIONS = """本机知识库、原子记忆与管控面（纯只读）。
 - 用户问某个项目做到哪了、上次停在哪、有没有未提交改动或未合并 PR：调 project_status。
 - 问最近做了什么、哪些会话在等回答：recent_sessions。
 - 查用户偏好、规则或项目短事实（带信任边界隔离）：调 memory_recall，看详情调 memory_read。
+- 回溯历史会话摘录证据（L2 脱敏索引，带字符预算与边界隔离）：调 session_search。
 - 查长文知识条目（原理/排障/架构/经验）：调 search_knowledge（核对 status/confidence）和 get_entry。
 - 问代理出口、本地服务通不通、有没有事故：plane_health。
 - 找某份方案页 / 报告 / 分享链接：find_artifact。
@@ -108,6 +109,24 @@ def build_server(plane: Plane) -> Any:
     ) -> dict[str, Any]:
         """读取单条原子记忆的完整元数据与内容（受当前信任边界与遗忘状态约束）。"""
         return out(tools.memory_read(plane, id, cwd=cwd))
+
+    @server.tool(annotations=ro)
+    def session_search(
+        query: Annotated[str, Field(description="要回溯的历史会话关键词")],
+        cwd: Annotated[str | None, Field(
+            description="当前工作区目录，用于解析信任边界")] = None,
+        project: Annotated[str | None, Field(description="可选项目名过滤")] = None,
+        source: Annotated[str | None, Field(
+            description="可选来源过滤：claude / codex / agy")] = None,
+        limit: Annotated[int, Field(ge=1, le=20, description="最多返回几条")] = 8,
+        max_chars: Annotated[int, Field(
+            ge=200, le=6000, description="返回片段总字符预算")] = 2400,
+    ) -> dict[str, Any]:
+        """在当前信任边界内检索脱敏后的历史会话摘录（L2 证据回溯，已遗忘来源自动排除）。"""
+        return out(tools.session_search(
+            plane, query, cwd=cwd, project=project, source=source,
+            limit=limit, max_chars=max_chars,
+        ))
 
     @server.tool(annotations=ro)
     def project_status(

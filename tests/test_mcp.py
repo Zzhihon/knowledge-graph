@@ -420,7 +420,7 @@ def test_kg_mcp_serve_over_stdio(plane: tools.Plane) -> None:
         assert listed
         names = {t["name"] for t in listed["result"]["tools"]}
         assert names == {"search_knowledge", "get_entry", "memory_recall", "memory_read",
-                         "project_status", "recent_sessions", "plane_health",
+                         "session_search", "project_status", "recent_sessions", "plane_health",
                          "find_artifact", "similar_incidents"}
         reply = _rpc(proc, {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
                             "params": {"name": "project_status",
