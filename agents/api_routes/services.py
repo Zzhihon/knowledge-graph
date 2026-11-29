@@ -187,12 +187,17 @@ class BudgetIn(BaseModel):
 
 
 @router.post("/fares/budget", dependencies=[Depends(require_local)])
-def post_fare_budget(body: BudgetIn, conn: Conn) -> dict[str, Any]:
+def post_fare_budget(body: BudgetIn) -> dict[str, Any]:
     """Set a watched route's threshold on the remote app, then collect once so the card shows
-    it now instead of in 5 minutes. The remote app's own save path writes its config."""
+    it now instead of in 5 minutes. The remote app's own save path writes its config.
+
+    The re-collect writes the store, so it opens its own writable connection: the request
+    connection the read endpoints share may be read-only (`connect_readonly`)."""
+    from agents.api_routes.plane import plane_db_path
     from kg.infrastructure.config.loader import load_config
     from kg.plane.collectors import CollectContext, run_collector
     from kg.plane.collectors.remote import RemoteCollector, set_budget
+    from kg.plane.store import connect
 
     if not body.all and not (body.from_ and body.to and body.depart):
         raise HTTPException(status_code=422, detail="要么 all，要么给齐 from、to、depart")
@@ -201,8 +206,14 @@ def post_fare_budget(body: BudgetIn, conn: Conn) -> dict[str, Any]:
                         depart=body.depart, ret=body.ret, all_routes=body.all)
     if not answer.get("ok"):
         raise HTTPException(status_code=502, detail=str(answer.get("err") or "没改成"))
-    run_collector(conn, RemoteCollector(), ctx=CollectContext(now=int(time.time()), vault=vault))
-    return {"ok": True, "changed": answer.get("changed", 0), "fares": build_fares(conn)}
+    conn = connect(plane_db_path())
+    try:
+        run_collector(conn, RemoteCollector(),
+                      ctx=CollectContext(now=int(time.time()), vault=vault))
+        fares = build_fares(conn)
+    finally:
+        conn.close()
+    return {"ok": True, "changed": answer.get("changed", 0), "fares": fares}
 
 
 @router.get("")
