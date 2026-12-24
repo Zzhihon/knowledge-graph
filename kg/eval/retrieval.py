@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from kg.capture.scan import TZ, CaptureConfig, project_for
 from kg.capture.sessions import SessionInfo, iter_blocks
+from kg.core.redact import _SECRETISH
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -27,12 +28,6 @@ Retriever = Callable[[str, int], list[str]]
 # A user turn worth asking the knowledge base: a real question, not an instruction or a reply.
 _QUESTION = re.compile(
     r"[？?]|怎么|为什么|为何|如何|是什么|什么是|区别|原理|能不能|有没有|是否|哪些|哪个|多少"
-)
-# Anything that looks like a credential or a raw link is never kept as a question.
-_SECRETISH = re.compile(
-    r"sk-[A-Za-z0-9_-]{12,}|ark-[0-9a-f-]{16,}|AKIA[0-9A-Z]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|"
-    r"xox[abp]-|eyJ[A-Za-z0-9_-]{16,}|\b[A-Fa-f0-9]{32,}\b|\b[A-Za-z0-9+/_-]{40,}\b|https?://|"
-    r"(?i:api[_ -]?key|secret|token|password|passwd|密钥|密码|口令)\s*(?:[:：=]|是|为)"
 )
 _NOT_QUESTION = re.compile(
     r"^(继续|好的|可以|执行|开始|嗯|ok|yes|no|对|是的|不用|行|帮我|请帮|你帮|给我|把|改|修|跑|运行|提交|commit|/)",

@@ -35,6 +35,7 @@ registry can turn alerts on or off per service. Third-party ports are listed, ne
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import plistlib
 import re
@@ -55,6 +56,18 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 DEFAULT_IGNORE = ("com.apple.", "application.")
+# Common high-frequency third-party macOS updaters / sync / audio daemons that bloat telemetry.
+# Any label explicitly registered under `services:` in services.yaml is always kept; disable this
+# list via `ignore.filter_noisy: false` in services.yaml.
+DEFAULT_NOISY_LAUNCHD = (
+    "*OneDriveLauncher*",
+    "*SyncReporter*",
+    "*arkaudiod*",
+    "com.microsoft.OneDrive",
+    "com.microsoft.autoupdate",
+    "com.google.keystone",
+    "com.google.GoogleUpdater",
+)
 GROUPS = ("mine", "tool", "system")
 _GROUP_ALIASES = {"本人": "mine", "本人的": "mine", "工具": "tool", "工具的": "tool",
                   "系统": "system", "系统的": "system"}
@@ -284,10 +297,25 @@ def _strings(raw: Any) -> tuple[str, ...]:
     return tuple(str(x) for x in raw) if isinstance(raw, list) else ()
 
 
+def matches_ignore(label: str, patterns: Sequence[str]) -> bool:
+    """True when `label` matches any prefix or fnmatch glob in `patterns`."""
+    for pat in patterns:
+        if not pat:
+            continue
+        if any(ch in pat for ch in "*?["):
+            if fnmatch.fnmatchcase(label, pat):
+                return True
+        elif label.startswith(pat):
+            return True
+    return False
+
+
 def load_registry(vault: Path | None) -> Registry:
     """Read services.yaml (and the older `services.ignore_prefixes` in config.yaml)."""
     reg = Registry()
+    filter_noisy = True
     if vault is None:
+        reg.ignore = DEFAULT_IGNORE + DEFAULT_NOISY_LAUNCHD
         return reg
     folder = vault / ".kg" / "plane"
     extra_ignore: list[str] = []
@@ -318,6 +346,8 @@ def load_registry(vault: Path | None) -> Registry:
         if isinstance(ignore, dict):
             extra_ignore += _strings(ignore.get("labels"))
             reg.exposed_ok = frozenset(_strings(ignore.get("exposed")))
+            if isinstance(ignore.get("filter_noisy"), bool):
+                filter_noisy = ignore["filter_noisy"]
         services = raw.get("services") or {}
         if not isinstance(services, dict):
             reg.problems.append("services.yaml 的 services 不是映射，忽略")
@@ -344,7 +374,8 @@ def load_registry(vault: Path | None) -> Registry:
                 repo=str(item.get("repo") or ""), port=port if isinstance(port, int) else None,
                 health=health, expect=expect, timeout=timeout,
                 alert=alert if isinstance(alert, bool) else None)
-    reg.ignore = DEFAULT_IGNORE + tuple(extra_ignore)
+    noisy = DEFAULT_NOISY_LAUNCHD if filter_noisy else ()
+    reg.ignore = DEFAULT_IGNORE + noisy + tuple(extra_ignore)
     return reg
 
 
@@ -432,9 +463,9 @@ def _launchd(ctx: CollectContext, seen: _Seen, reg: Registry, out: Collection,
              health: dict[str, dict[str, Any]]) -> dict[int, str]:
     """Resources for launchd jobs; returns {pid: label} of the running ones."""
     assert seen.jobs is not None
-    loaded = {j.label: j for j in seen.jobs if not j.label.startswith(reg.ignore)
+    loaded = {j.label: j for j in seen.jobs if not matches_ignore(j.label, reg.ignore)
               or j.label in reg.entries}
-    user_plists = {k: v for k, v in seen.plists.items() if not k.startswith(reg.ignore)
+    user_plists = {k: v for k, v in seen.plists.items() if not matches_ignore(k, reg.ignore)
                    or k in reg.entries}
     registered = {k for k in reg.entries if not k.startswith("port:")}
     listening: dict[int, list[Listener]] = {}

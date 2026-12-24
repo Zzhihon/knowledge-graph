@@ -99,3 +99,16 @@ def active(vault: Path, incident: int, action: str) -> list[AuditEntry]:
     undone = undone_ids(entries)
     return [e for e in entries if e.incident == incident and e.action == action
             and e.result == DONE and e.id not in undone and not e.undo_of]
+
+
+def entry_view(e: AuditEntry, undone: set[str]) -> dict[str, Any]:
+    """Serialize one audit entry with undo state for both CLI and HTTP views."""
+    item = e.to_dict()
+    item["undone"] = e.id in undone
+    item["undoable"] = (
+        e.result == DONE
+        and not e.undo_of
+        and e.id not in undone
+        and e.action in ("pause_capability", "index_stale", "silence")
+    )
+    return item

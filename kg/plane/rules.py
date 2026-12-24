@@ -55,6 +55,13 @@ class Change:
 
 
 _RULES: dict[str, Rule] = {}
+_LOADERS: list[Callable[[], None]] = []
+
+
+def register_loader(loader: Callable[[], None]) -> None:
+    """Register a rule-discovery callback (avoids a rules -> collectors import cycle)."""
+    if loader not in _LOADERS:
+        _LOADERS.append(loader)
 
 
 def _origin(fn: RuleFn) -> tuple[str, str]:
@@ -78,12 +85,12 @@ def rule(kind: str, name: str, *, window: int) -> Callable[[RuleFn], RuleFn]:
 
 
 def _ensure_loaded() -> None:
-    from kg.plane.collectors import load_all
-
-    load_all()
+    for loader in list(_LOADERS):
+        loader()
 
 
 def rules_for(kind: str) -> list[Rule]:
+    """Return rules registered for `kind` (triggers loaders registered via `register_loader`)."""
     _ensure_loaded()
     return [r for r in _RULES.values() if r.kind == kind]
 
@@ -131,7 +138,7 @@ def evaluate(conn: sqlite3.Connection, new_signals: Mapping[str, int],
             continue
         width = max(r.window for r in rules)
         history = list_signals(conn, rid, limit=width + count - 1)
-        start = len(history) - count
+        start = max(0, len(history) - count)
         for r in rules:
             for i in range(start, len(history)):
                 current = get_open_incident(conn, rid, r.name)

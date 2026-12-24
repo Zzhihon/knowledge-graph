@@ -21,7 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from agents.api_routes.plane import _conn
-from agents.local_guard import require_local
+from agents.local_guard import require_local, require_same_origin_json
 from kg.plane.redact import redact
 from kg.plane.store import get_resource, list_incidents, list_resources, list_signals
 
@@ -186,7 +186,7 @@ class BudgetIn(BaseModel):
     ret: str = Field("", alias="return", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
 
 
-@router.post("/fares/budget", dependencies=[Depends(require_local)])
+@router.post("/fares/budget", dependencies=[Depends(require_same_origin_json)])
 def post_fare_budget(body: BudgetIn) -> dict[str, Any]:
     """Set a watched route's threshold on the remote app, then collect once so the card shows
     it now instead of in 5 minutes. The remote app's own save path writes its config.

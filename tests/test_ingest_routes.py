@@ -9,9 +9,12 @@ from fastapi.testclient import TestClient
 from agents.api import app
 from agents.batch_ingest import BatchResult, FileResult
 
+ORIGIN = "http://127.0.0.1:8765"
+SAME_ORIGIN = {"Origin": ORIGIN}
+
 
 def test_single_ingest_route_uses_new_ingest_service_surface() -> None:
-    client = TestClient(app)
+    client = TestClient(app, base_url=ORIGIN)
     payload = [
         {
             "id": "ke-test",
@@ -31,6 +34,7 @@ def test_single_ingest_route_uses_new_ingest_service_surface() -> None:
         response = client.post(
             "/api/ingest",
             files={"file": ("note.md", b"# title\nbody", "text/markdown")},
+            headers=SAME_ORIGIN,
         )
 
     assert response.status_code == 200
@@ -42,7 +46,7 @@ def test_single_ingest_route_uses_new_ingest_service_surface() -> None:
 
 
 def test_batch_ingest_route_uses_new_batch_workflow_surface() -> None:
-    client = TestClient(app)
+    client = TestClient(app, base_url=ORIGIN)
     batch_result = BatchResult(
         total_files=2,
         processed=2,
@@ -76,6 +80,7 @@ def test_batch_ingest_route_uses_new_batch_workflow_surface() -> None:
                 ("files", ("a.md", b"A", "text/markdown")),
                 ("files", ("b.md", b"B", "text/markdown")),
             ],
+            headers=SAME_ORIGIN,
         )
 
     assert response.status_code == 200

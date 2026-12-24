@@ -27,7 +27,7 @@ def _write_markdown(path: Path, content: str, mtime: float) -> None:
 
 
 def _cards(tmp_path: Path) -> list[dict]:
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1:8765")
     config = SimpleNamespace(vault_path=tmp_path)
     with patch("agents.config.load_config", return_value=config):
         response = client.get("/api/library/entries", params={"board": "07-Projects"})

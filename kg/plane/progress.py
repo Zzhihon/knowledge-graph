@@ -16,7 +16,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from kg.eval.retrieval import _SECRETISH
+from kg.core.redact import _SECRETISH
 
 MINUTE = 60
 HOUR = 3600
