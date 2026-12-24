@@ -2,7 +2,6 @@
 import { Siren } from 'lucide-react'
 import { Drawer } from './HubBits'
 import { SEVERITY, agoUnix, severityTone, type Incident } from '../../lib/overview'
-import { issueUrl, isLive } from '../../lib/modules'
 
 export function IncidentBadge({ count, error, onOpen, compact }: {
   count: number | null; error: string; onOpen: () => void; compact?: boolean
@@ -45,9 +44,7 @@ export function IncidentDrawer({ items, error, onClose, onNavigate }: {
         })}
       </ul>
       <p className="mt-6 text-[13px] text-k-ink4">
-        {isLive('incidents')
-          ? <button className="text-k-accent hover:underline" onClick={() => { onClose(); onNavigate('incidents') }}>打开事故页</button>
-          : <>事故页（证据、自愈、结案）规划中 <a className="text-k-accent hover:underline" href={issueUrl(9)} target="_blank" rel="noopener noreferrer">#9</a></>}
+        <button className="text-k-accent hover:underline" onClick={() => { onClose(); onNavigate('incidents') }}>打开事故页</button>
       </p>
     </Drawer>
   )

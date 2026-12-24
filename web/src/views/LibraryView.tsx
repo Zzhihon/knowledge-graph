@@ -4,7 +4,6 @@ import { BOARDS, STATUS, fetchEntries, tone, toneInk, useReader, type LibraryCar
 import { Empty } from './DailyView'
 
 const pad = (n: number) => String(n).padStart(2, '0')
-const dayKey = (t: number) => { const d = new Date(t * 1000); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` }
 const dayLabel = (key: string) => {
   const d = new Date(`${key}T00:00:00`)
   return { md: `${d.getMonth() + 1}月${d.getDate()}日`, week: `星期${'日一二三四五六'[d.getDay()]}` }
@@ -48,8 +47,7 @@ export default function LibraryView({ title, board: fixed = '', counts }: Props)
   const days = useMemo(() => {
     const groups: [string, LibraryCard[]][] = []
     for (const e of list ?? []) {
-      const key = dayKey(e.mtime)
-      if (groups[groups.length - 1]?.[0] !== key) groups.push([key, []])
+      if (groups[groups.length - 1]?.[0] !== e.date) groups.push([e.date, []])
       groups[groups.length - 1][1].push(e)
     }
     return groups
@@ -106,6 +104,11 @@ export default function LibraryView({ title, board: fixed = '', counts }: Props)
                         <span className="k-chip" style={tone(kind)}>{kind}</span>
                         {e.status && <span>{STATUS[e.status] ?? e.status}</span>}
                         {e.diagram && <span className="k-chip plain" style={tone('项目')}>含图解</span>}
+                        {e.dateSource === 'source.date' && (
+                          <span className="k-chip plain" title={`按内容日期 ${e.date} 归档，文件改动于 ${hm(e.mtime)}`}>
+                            内容日期
+                          </span>
+                        )}
                         <span className="k-mono ml-auto truncate pl-2 text-[12px]">{e.id}</span>
                       </header>
                       <h3 className="mt-2 text-[17.5px] font-[650] leading-[1.55] text-k-ink">{e.title}</h3>

@@ -1,17 +1,41 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 
 let seq = 0
+const svgCache = new Map<string, string>()
+
+function getThemeKey(): string {
+  return typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
+}
 
 /** A mermaid code block drawn as SVG; falls back to the source when the syntax is wrong. */
-export default function Mermaid({ code }: { code: string }) {
-  const ref = useRef<HTMLDivElement>(null)
+const Mermaid = memo(function Mermaid({ code }: { code: string }) {
+  const [themeKey, setThemeKey] = useState(getThemeKey)
+  const cacheKey = `${themeKey}\0${code}`
+  const [svg, setSvg] = useState<string>(() => svgCache.get(cacheKey) ?? '')
   const [failed, setFailed] = useState(false)
 
+  // Re-render only if user explicitly switches light/dark theme.
   useEffect(() => {
+    const root = document.documentElement
+    const obs = new MutationObserver(() => {
+      const next = getThemeKey()
+      setThemeKey((prev) => (prev === next ? prev : next))
+    })
+    obs.observe(root, { attributes: true, attributeFilter: ['data-theme'] })
+    return () => obs.disconnect()
+  }, [])
+
+  useEffect(() => {
+    const cached = svgCache.get(cacheKey)
+    if (cached) {
+      setSvg(cached)
+      setFailed(false)
+      return
+    }
     let cancelled = false
     ;(async () => {
       const { default: mermaid } = await import('mermaid')
-      const dark = document.documentElement.dataset.theme === 'dark'
+      const dark = themeKey === 'dark'
       const css = getComputedStyle(document.documentElement)
       const v = (n: string) => css.getPropertyValue(`--k-${n}`).trim()
       mermaid.initialize({
@@ -37,8 +61,12 @@ export default function Mermaid({ code }: { code: string }) {
         sequence: { useMaxWidth: false },
       })
       try {
-        const { svg } = await mermaid.render(`kg-mmd-${++seq}`, code)
-        if (!cancelled && ref.current) ref.current.innerHTML = svg
+        const rendered = await mermaid.render(`kg-mmd-${++seq}`, code)
+        if (!cancelled) {
+          svgCache.set(cacheKey, rendered.svg)
+          setSvg(rendered.svg)
+          setFailed(false)
+        }
       } catch {
         if (!cancelled) setFailed(true)
       }
@@ -46,7 +74,7 @@ export default function Mermaid({ code }: { code: string }) {
     return () => {
       cancelled = true
     }
-  }, [code])
+  }, [code, themeKey, cacheKey])
 
   if (failed) {
     return (
@@ -56,5 +84,11 @@ export default function Mermaid({ code }: { code: string }) {
       </figure>
     )
   }
-  return <figure className="k-figure"><div ref={ref} aria-label="图解" /></figure>
-}
+  return (
+    <figure className="k-figure">
+      <div aria-label="图解" dangerouslySetInnerHTML={{ __html: svg }} />
+    </figure>
+  )
+})
+
+export default Mermaid

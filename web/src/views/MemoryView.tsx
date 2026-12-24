@@ -1111,7 +1111,7 @@ export default function MemoryView() {
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-2">
         <h1 className="text-[28px] font-[650] tracking-[0.01em] text-k-ink">记忆审核</h1>
         <span className="text-[15px] text-k-ink3">审核跨宿主候选记忆、争议与 L0 核心规则</span>
-        <div className="ml-auto flex items-center gap-2 md:pr-24">
+        <div className="ml-auto flex items-center gap-2">
           <button
             type="button"
             className={showAddForm ? btnPrimary : btn}

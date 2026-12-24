@@ -1,14 +1,11 @@
-// Every page of kg-web in one list. The sidebar, the mobile drawer, the router in App.tsx and the
-// page search all read it, so adding a page is one line here.
-//
-// A module that is not built yet stays here as `status: 'planned'` with its issue number: the
-// sidebar shows it greyed out with "规划中 #n" and opening it explains what is coming. To ship one,
-// set `status: 'live'` and give it a `view` that takes no props, or only `onNavigate`.
+// Single source of truth for kg-web navigation: 4 groups, 9 top-level sections, and 26 leaf routes.
+// Leaf `module.id` values remain the URL hash & `onNavigate()` keys so every bookmark, deep link
+// (`#artifacts&open=...`, `#library&read=...`), and in-app jump stays 100% backward-compatible.
 import type { ComponentType } from 'react'
 import {
   Zap, List, LayoutGrid, FlaskConical, Search, Share2, Boxes, GitMerge, LayoutDashboard, AlertTriangle, Rss,
   Play, Library, Briefcase, GraduationCap, Inbox, Workflow, ClipboardCheck, Home, Server, Globe, Package,
-  Siren, FolderKanban, FileText, Brain,
+  Siren, FolderKanban, FileText, Brain, Compass, ShieldCheck, BookOpen,
 } from 'lucide-react'
 import HubView from '../views/HubView'
 import RulesRunsView from '../views/RulesRunsView'
@@ -21,81 +18,163 @@ import InProgressView from '../views/InProgressView'
 import ArtifactsView from '../views/ArtifactsView'
 import IncidentsView from '../views/IncidentsView'
 
-export const GROUPS = ['总览', '知识', '自动化', '运维', '进行中', '工具', '练习'] as const
+export const GROUPS = ['工作台', '知识', '管控', '学习'] as const
 export type Group = (typeof GROUPS)[number]
+
+/** Groups collapsed by default in the sidebar (auto-expanded when an inner page is active). */
+export const COLLAPSIBLE_GROUPS: ReadonlySet<Group> = new Set<Group>(['学习'])
 
 /** What a registered view may receive. Keep it this small so modules plug in without App changes. */
 export interface ModuleViewProps { onNavigate: (id: string) => void }
 
-export interface Module {
+export interface Section {
   id: string
   group: Group
   label: string
+  icon: ComponentType<{ className?: string }>
+}
+
+export interface Module {
+  id: string
+  section: string
+  label: string
+  /** Shorter label shown on SectionBar sub-tabs when distinct from `label`. */
+  tabLabel?: string
+  /** For hidden sub-pages (e.g. `exam`), which sibling sub-tab stays highlighted. */
+  under?: string
+  /** Optional legacy hash aliases resolving to this module. */
+  aliases?: string[]
   icon: ComponentType<{ className?: string }>
   status: 'live' | 'planned'
   /** The issue that builds or tracks it. */
   issue?: number
   /** Rendered as <view onNavigate={…} />. Pages that need App state are rendered in App.tsx instead. */
   view?: ComponentType<ModuleViewProps>
-  /** 'reading' pages use the AIHOT layout; 'tool' pages keep the older shell with its header. */
-  shell?: 'reading' | 'tool'
   /** One line for planned pages and the page search. */
   blurb?: string
-  /** Reachable from another page but not listed in the sidebar. */
+  /** Reachable from another page but not listed as a sub-tab or in ⌘K page hits. */
   hidden?: boolean
 }
 
+export const SECTIONS: Section[] = [
+  { id: 'overview', group: '工作台', label: '总览', icon: Home },
+  { id: 'ask', group: '工作台', label: '问答', icon: Search },
+  { id: 'inprogress', group: '工作台', label: '进行中', icon: FolderKanban },
+
+  { id: 'library', group: '知识', label: '知识库', icon: List },
+  { id: 'series', group: '知识', label: '专题', icon: BookOpen },
+  { id: 'review', group: '知识', label: '审核', icon: ShieldCheck },
+  { id: 'explore', group: '知识', label: '洞察', icon: Compass },
+
+  { id: 'ops', group: '管控', label: '管控面', icon: Server },
+  { id: 'automation', group: '管控', label: '自动化', icon: Workflow },
+
+  { id: 'study', group: '学习', label: '学习', icon: GraduationCap },
+]
+
 export const MODULES: Module[] = [
-  { id: 'overview', group: '总览', label: '总览', icon: Home, status: 'live', issue: 11, view: OverviewView, shell: 'reading',
+  // 工作台
+  { id: 'overview', section: 'overview', label: '总览', icon: Home, status: 'live', issue: 11, view: OverviewView,
     blurb: '要你处理的、出问题的、在推进的' },
+  { id: 'ask', section: 'ask', label: '探索与问答', icon: Search, status: 'live',
+    blurb: '基于本地知识库的混合检索与多轮问答' },
+  { id: 'inprogress', section: 'inprogress', label: '项目与会话', icon: FolderKanban, status: 'live', issue: 5, view: InProgressView,
+    blurb: '最近活跃的项目和会话，哪些在等你回答' },
 
-  { id: 'daily', group: '知识', label: '日报', icon: Zap, status: 'live', shell: 'reading' },
-  { id: 'library', group: '知识', label: '知识库', icon: List, status: 'live', shell: 'reading' },
-  { id: 'projects', group: '知识', label: '项目', icon: LayoutGrid, status: 'live', shell: 'reading' },
-  { id: 'lab', group: '知识', label: '实验', icon: FlaskConical, status: 'live', shell: 'reading' },
-  { id: 'eval', group: '知识', label: '评测', icon: ClipboardCheck, status: 'live', issue: 8, view: EvalLabelView, shell: 'reading',
-    blurb: '审核检索评测集' },
-  { id: 'memory', group: '知识', label: '记忆审核', icon: Brain, status: 'live', view: MemoryView, shell: 'reading',
-    blurb: '审核跨宿主候选记忆、争议与 L0 核心规则' },
+  // 知识
+  { id: 'library', section: 'library', label: '知识库', tabLabel: '全部', icon: List, status: 'live',
+    blurb: '全库条目时间流与板块筛选' },
+  { id: 'daily', section: 'library', label: '日报', tabLabel: '日报', icon: Zap, status: 'live',
+    blurb: '每日知识与工作进展简报' },
+  { id: 'projects', section: 'library', label: '项目', tabLabel: '项目', icon: LayoutGrid, status: 'live',
+    blurb: '07-Projects 项目档案' },
+  { id: 'lab', section: 'library', label: '实验', tabLabel: '实验', icon: FlaskConical, status: 'live',
+    blurb: '11-Experiments 实验记录' },
 
-  { id: 'hub', group: '自动化', label: '中台', icon: Inbox, status: 'live', issue: 8, view: HubView, shell: 'reading',
+  { id: 'series', section: 'series', label: '技术专题', tabLabel: '专题', icon: BookOpen, status: 'live',
+    blurb: '系统化面试与技术专题沉浸式阅读（按篇/单元展开目录与页内大纲）' },
+
+  { id: 'memory', section: 'review', label: '记忆审核', tabLabel: '记忆', icon: Brain, status: 'live', view: MemoryView,
+    blurb: '审核跨宿主候选记忆、争议、Dreaming 与 L0 核心规则' },
+  { id: 'eval', section: 'review', label: '评测集', tabLabel: '评测集', icon: ClipboardCheck, status: 'live', issue: 8, view: EvalLabelView,
+    blurb: '审核检索评测集标注' },
+
+  { id: 'network', section: 'explore', label: '知识网络', tabLabel: '网络', icon: Share2, status: 'live',
+    blurb: '力导向交互图谱与关联浏览' },
+  { id: 'topics', section: 'explore', label: '主题总览', tabLabel: '主题', icon: Boxes, status: 'live',
+    blurb: '按技术域浏览核心知识与结构' },
+  { id: 'graph', section: 'explore', label: '图谱演进', tabLabel: '演进', icon: GitMerge, status: 'live',
+    blurb: '链接建议、演进 diff、跨域洞察与反链' },
+  { id: 'health', section: 'explore', label: '知识体检', tabLabel: '知识体检', icon: AlertTriangle, status: 'live',
+    blurb: '扫描过时、薄弱与未验证草稿条目' },
+
+  // 管控
+  { id: 'services', section: 'ops', label: '本地服务', tabLabel: '服务', icon: Server, status: 'live', issue: 3, view: ServicesView,
+    blurb: '本机的 launchd 任务和监听端口：哪些在跑、哪些挂了、24 小时可用性' },
+  { id: 'egress', section: 'ops', label: '出口', tabLabel: '出口', icon: Globe, status: 'live', issue: 4, view: EgressView,
+    blurb: '代理出口探测记录：哪一段断了、出口身份对不对' },
+  { id: 'incidents', section: 'ops', label: '事故', tabLabel: '事故', icon: Siren, status: 'live', issue: 9, view: IncidentsView,
+    blurb: '事故的开、关、证据和自愈记录，结案后沉淀成知识条目' },
+  { id: 'artifacts', section: 'ops', label: '工件', tabLabel: '工件', icon: Package, status: 'live', issue: 6, view: ArtifactsView,
+    blurb: '分享出去的页面和文件：在哪、谁能看、有没有敏感内容' },
+
+  { id: 'hub', section: 'automation', label: '中台', tabLabel: '中台', icon: Inbox, status: 'live', issue: 8, view: HubView,
     blurb: '待处理卡片、花费和处理过的卡片' },
-  { id: 'rules', group: '自动化', label: '规则与运行', icon: Workflow, status: 'live', issue: 8, view: RulesRunsView, shell: 'reading',
-    blurb: '定时和事件规则，运行记录' },
+  { id: 'rules', section: 'automation', label: '规则与运行', tabLabel: '规则与运行', icon: Workflow, status: 'live', issue: 8, view: RulesRunsView,
+    blurb: '定时和事件规则与运行记录' },
+  { id: 'rss', section: 'automation', label: 'RSS 摄取', tabLabel: 'RSS 摄取', icon: Rss, status: 'live',
+    blurb: '订阅源拉取与知识入库' },
 
-  { id: 'services', group: '运维', label: '本地服务', icon: Server, status: 'live', issue: 3, view: ServicesView, shell: 'reading',
-    blurb: '本机的 launchd 任务和监听端口：哪些在跑、哪些挂了、24 小时可用性。' },
-  { id: 'egress', group: '运维', label: '出口', icon: Globe, status: 'live', issue: 4, view: EgressView, shell: 'reading',
-    blurb: '代理出口的探测记录：哪一段断了、出口身份对不对、休眠唤醒不误报。' },
-  { id: 'artifacts', group: '运维', label: '工件', icon: Package, status: 'live', issue: 6, view: ArtifactsView, shell: 'reading',
-    blurb: '分享出去的页面和文件：在哪、谁能看、什么时候过期、有没有敏感内容。' },
-  { id: 'incidents', group: '运维', label: '事故', icon: Siren, status: 'live', issue: 9, view: IncidentsView, shell: 'reading',
-    blurb: '事故的开、关、证据和自愈记录，结案后沉淀成知识条目。' },
-
-  { id: 'inprogress', group: '进行中', label: '项目与会话', icon: FolderKanban, status: 'live', issue: 5, view: InProgressView, shell: 'reading',
-    blurb: '最近活跃的项目和会话，哪些在等你回答。' },
-
-  { id: 'ask', group: '工具', label: '探索与问答', icon: Search, status: 'live', shell: 'tool' },
-  { id: 'network', group: '工具', label: '知识网络', icon: Share2, status: 'live', shell: 'tool' },
-  { id: 'topics', group: '工具', label: '主题总览', icon: Boxes, status: 'live', shell: 'tool' },
-  { id: 'graph', group: '工具', label: '图谱演进', icon: GitMerge, status: 'live', shell: 'tool' },
-  { id: 'dashboard', group: '工具', label: '概览仪表盘', icon: LayoutDashboard, status: 'live', shell: 'tool' },
-  { id: 'health', group: '工具', label: '健康巡检', icon: AlertTriangle, status: 'live', shell: 'tool' },
-  { id: 'rss', group: '工具', label: 'RSS 摄取', icon: Rss, status: 'live', shell: 'tool' },
-
-  { id: 'quiz', group: '练习', label: '间隔测验', icon: Play, status: 'live', shell: 'tool' },
-  { id: 'problems', group: '练习', label: '算法题库', icon: Library, status: 'live', shell: 'tool' },
-  { id: 'interview', group: '练习', label: '面试题库', icon: Briefcase, status: 'live', shell: 'tool' },
-  { id: 'course', group: '练习', label: '课程知识', icon: GraduationCap, status: 'live', shell: 'tool' },
-  { id: 'exam', group: '练习', label: '模拟面试', icon: FileText, status: 'live', shell: 'tool', hidden: true },
+  // 学习（默认折叠）
+  { id: 'dashboard', section: 'study', label: '学习概览', tabLabel: '学习概览', icon: LayoutDashboard, status: 'live',
+    blurb: '知识库统计、待复习计数与 SM-2 置信度分布' },
+  { id: 'quiz', section: 'study', label: '间隔测验', tabLabel: '测验', icon: Play, status: 'live',
+    blurb: '基于 SM-2 间隔重复的知识自测' },
+  { id: 'problems', section: 'study', label: '算法题库', tabLabel: '算法题', icon: Library, status: 'live',
+    blurb: '算法题解管理与组卷练习' },
+  { id: 'interview', section: 'study', label: '面试题库', tabLabel: '面试题', icon: Briefcase, status: 'live',
+    blurb: '高频面试题与专题模拟生成' },
+  { id: 'course', section: 'study', label: '课程知识', tabLabel: '课程', icon: GraduationCap, status: 'live',
+    blurb: '课程资料提炼与结构化整理' },
+  { id: 'exam', section: 'study', label: '模拟面试', icon: FileText, status: 'live', hidden: true, under: 'problems' },
 ]
 
 export const DEFAULT_MODULE = 'overview'
-const BY_ID = new Map(MODULES.map((m) => [m.id, m]))
-export const moduleOf = (id: string) => BY_ID.get(id)
-export const isLive = (id: string) => BY_ID.get(id)?.status === 'live'
-export { issueUrl } from './overview'
 
-/** Sidebar groups in order, hidden pages left out. */
-export const grouped = (): [Group, Module[]][] =>
-  GROUPS.map((g) => [g, MODULES.filter((m) => m.group === g && !m.hidden)] as [Group, Module[]]).filter(([, ms]) => ms.length > 0)
+const SECTION_BY_ID = new Map(SECTIONS.map((s) => [s.id, s]))
+const MODULE_BY_ID = new Map(MODULES.map((m) => [m.id, m]))
+const ALIAS_TO_ID = new Map<string, string>()
+for (const m of MODULES) {
+  for (const alias of m.aliases ?? []) ALIAS_TO_ID.set(alias, m.id)
+}
+
+export const moduleOf = (id: string): Module | undefined => MODULE_BY_ID.get(id)
+export const isLive = (id: string): boolean => MODULE_BY_ID.get(id)?.status === 'live'
+export const sectionById = (id: string): Section | undefined => SECTION_BY_ID.get(id)
+export const sectionOf = (leafId: string): Section => {
+  const mod = MODULE_BY_ID.get(leafId)
+  return (mod && SECTION_BY_ID.get(mod.section)) || SECTIONS[0]
+}
+export const childrenOf = (sectionId: string): Module[] =>
+  MODULES.filter((m) => m.section === sectionId && !m.hidden)
+
+/** Resolve a leaf id, alias, or section id into a concrete leaf module id. */
+export const resolve = (id: string, lastBySection?: Record<string, string>): string => {
+  if (MODULE_BY_ID.has(id)) return id
+  const aliased = ALIAS_TO_ID.get(id)
+  if (aliased && MODULE_BY_ID.has(aliased)) return aliased
+  if (SECTION_BY_ID.has(id)) {
+    const remembered = lastBySection?.[id]
+    if (remembered && MODULE_BY_ID.get(remembered)?.section === id) return remembered
+    return childrenOf(id)[0]?.id ?? DEFAULT_MODULE
+  }
+  return DEFAULT_MODULE
+}
+
+/** Sidebar section groups in display order. */
+export const groupedSections = (): [Group, Section[]][] =>
+  GROUPS.map((g) => [g, SECTIONS.filter((s) => s.group === g)] as [Group, Section[]]).filter(
+    ([, ss]) => ss.length > 0,
+  )
+
+export { issueUrl } from './overview'

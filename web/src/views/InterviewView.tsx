@@ -1,9 +1,10 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, type CSSProperties } from 'react'
 import {
-  Briefcase, Loader2, ChevronLeft, ChevronRight, Search, Filter,
-  Sparkles, Play, ArrowLeft, Eye, Check, X as XIcon, StopCircle,
+  Loader2, ChevronLeft, ChevronRight, Search,
+  Sparkles, Play, ArrowUpRight, Eye, Check, X as XIcon, StopCircle,
 } from 'lucide-react'
 import { get, post } from '../api/client'
+import { Problem, Section, btn, btnPrimary, field } from '../components/k/HubBits'
 import type {
   InterviewQuestion, InterviewListResponse, InterviewStats,
   InterviewCategoryInfo,
@@ -16,10 +17,15 @@ interface Props {
   genActions: InterviewGenActions
 }
 
-const DIFFICULTY_COLORS: Record<string, string> = {
-  easy: 'text-k-ok bg-k-ok/10 border-k-ok/20',
-  medium: 'text-k-amber-ink bg-k-amber/10 border-k-amber/20',
-  hard: 'text-k-hot bg-k-hot/10 border-k-hot/20',
+const chipVars = (c: string, cs: string): CSSProperties => ({
+  ['--c' as string]: `var(${c})`,
+  ['--cs' as string]: `var(${cs})`,
+})
+
+const DIFFICULTY_TONE: Record<string, CSSProperties> = {
+  easy: chipVars('--k-ok', '--k-ok-soft'),
+  medium: chipVars('--k-amber-ink', '--k-amber-soft'),
+  hard: chipVars('--k-hot', '--k-hot-soft'),
 }
 
 const CATEGORY_ICONS: Record<string, string> = {
@@ -124,6 +130,16 @@ export default function InterviewView({ onPreviewEntry, genState, genActions }: 
     }
   }, [genState.phase]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Close generate modal on Escape
+  useEffect(() => {
+    if (!showGenerate) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowGenerate(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [showGenerate])
+
   // --- Trigger background generation ---
   const handleGenerate = () => {
     genActions.start({
@@ -147,7 +163,7 @@ export default function InterviewView({ onPreviewEntry, genState, genActions }: 
       if (res.items.length === 0) return
 
       const shuffled = [...res.items].sort(() => Math.random() - 0.5)
-      const cards: PracticeCard[] = shuffled.map(q => ({ question: q, content: '' }))
+      const cards: PracticeCard[] = shuffled.map((q) => ({ question: q, content: '' }))
       setPracticeCards(cards)
       setPracticeIndex(0)
       setShowAnswer(false)
@@ -170,12 +186,19 @@ export default function InterviewView({ onPreviewEntry, genState, genActions }: 
       })
     } catch { /* ignore */ }
 
-    setPracticeResults(prev => [...prev, { id: card.question.id, score }])
+    setPracticeResults((prev) => [...prev, { id: card.question.id, score }])
 
     if (practiceIndex < practiceCards.length - 1) {
-      setPracticeIndex(i => i + 1)
+      setPracticeIndex((i) => i + 1)
       setShowAnswer(false)
     }
+  }
+
+  const switchMode = (nextMode: ViewMode) => {
+    setMode(nextMode)
+    setPracticeSetup(true)
+    setPracticeResults([])
+    setShowAnswer(false)
   }
 
   const practiceFinished = practiceResults.length === practiceCards.length && practiceCards.length > 0
@@ -188,32 +211,39 @@ export default function InterviewView({ onPreviewEntry, genState, genActions }: 
 
   // ==================== Generation progress banner ====================
   const genBanner = genState.phase !== 'idle' && (
-    <div className={`rounded-xl border p-4 ${
-      genState.phase === 'generating'
-        ? 'border-k-accent/30 bg-k-accent-soft'
-        : genState.summary && genState.summary.total_failed > 0
-        ? 'border-k-amber/30 bg-k-amber-soft'
-        : 'border-k-ok/30 bg-k-ok-soft'
-    }`}>
-      <div className="flex items-center justify-between mb-2">
-        <div className="flex items-center gap-2 text-sm">
+    <div className="k-card relative mt-5 overflow-hidden px-5 py-4">
+      <span
+        aria-hidden
+        className="absolute inset-y-0 left-0 w-[3px]"
+        style={{
+          background: genState.phase === 'generating'
+            ? 'var(--k-accent)'
+            : genState.summary && genState.summary.total_failed > 0
+            ? 'var(--k-amber)'
+            : 'var(--k-ok)',
+        }}
+      />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 text-[14px]">
           {genState.phase === 'generating' ? (
             <>
-              <Loader2 className="w-4 h-4 animate-spin text-k-accent" />
-              <span className="text-k-accent font-medium">
-                生成中 {genState.results.length}/{genState.totalExpected}
+              <Loader2 className="h-4 w-4 animate-spin text-k-accent" />
+              <span className="font-semibold text-k-accent">
+                生成中 <span className="k-num">{genState.results.length}/{genState.totalExpected}</span>
               </span>
               {genState.model && (
-                <span className="text-k-ink4 text-xs">({genState.model})</span>
+                <span className="k-mono text-[12px] text-k-ink4">({genState.model})</span>
               )}
             </>
           ) : (
             <>
-              <Check className="w-4 h-4 text-k-ok" />
-              <span className="text-k-ok font-medium">
-                生成完成: {genState.summary?.total_created ?? genState.results.length} 题
+              <Check className="h-4 w-4 text-k-ok" />
+              <span className="font-semibold text-k-ok">
+                生成完成：<span className="k-num">{genState.summary?.total_created ?? genState.results.length}</span> 题
                 {(genState.summary?.total_failed ?? 0) > 0 && (
-                  <span className="text-k-hot ml-1">({genState.summary?.total_failed} 失败)</span>
+                  <span className="ml-1.5 text-k-hot">
+                    （<span className="k-num">{genState.summary?.total_failed}</span> 失败）
+                  </span>
                 )}
               </span>
             </>
@@ -221,14 +251,17 @@ export default function InterviewView({ onPreviewEntry, genState, genActions }: 
         </div>
         <div className="flex items-center gap-2">
           {genState.phase === 'generating' && (
-            <button onClick={genActions.stop}
-              className="flex items-center gap-1 px-2.5 py-1 text-xs bg-k-sunk hover:bg-k-muted text-k-ink2 rounded-lg transition-colors">
-              <StopCircle className="w-3.5 h-3.5" /> 停止
+            <button type="button" onClick={genActions.stop} className={btn}>
+              <StopCircle className="h-3.5 w-3.5" />
+              停止
             </button>
           )}
           {genState.phase === 'complete' && (
-            <button onClick={genActions.dismiss}
-              className="text-k-ink4 hover:text-k-ink2 text-xs transition-colors">
+            <button
+              type="button"
+              onClick={genActions.dismiss}
+              className="text-[12.5px] text-k-ink4 transition-colors hover:text-k-ink"
+            >
               关闭
             </button>
           )}
@@ -237,9 +270,9 @@ export default function InterviewView({ onPreviewEntry, genState, genActions }: 
 
       {/* Progress bar */}
       {genState.totalExpected > 0 && (
-        <div className="w-full h-1.5 bg-k-sunk rounded-full mb-2">
+        <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-k-sunk">
           <div
-            className={`h-1.5 rounded-full transition-all duration-300 ${
+            className={`h-full rounded-full transition-all duration-300 ${
               genState.phase === 'generating' ? 'bg-k-accent' : 'bg-k-ok'
             }`}
             style={{ width: `${Math.round((genState.results.length / genState.totalExpected) * 100)}%` }}
@@ -248,19 +281,203 @@ export default function InterviewView({ onPreviewEntry, genState, genActions }: 
       )}
 
       {/* Recent results (last 5) */}
-      <div className="space-y-0.5 max-h-28 overflow-y-auto">
-        {genState.results.slice(-5).map((r, i) => (
-          <div key={i} className="text-xs text-k-ink3 flex items-center gap-1.5">
-            <span className="text-k-ok">✓</span>
-            <span className="truncate">{r.title}</span>
-            <span className={`px-1 py-0.5 rounded text-[10px] ${DIFFICULTY_COLORS[r.difficulty] || ''}`}>
-              {r.difficulty}
-            </span>
+      {(genState.results.length > 0 || genState.errors.length > 0) && (
+        <div className="mt-3 max-h-28 space-y-1 overflow-y-auto">
+          {genState.results.slice(-5).map((r, i) => (
+            <div key={i} className="flex items-center gap-2 text-[12.5px] text-k-ink3">
+              <span className="text-k-ok">✓</span>
+              <span className="min-w-0 truncate text-k-ink2">{r.title}</span>
+              <span
+                className="k-chip ml-auto shrink-0"
+                style={DIFFICULTY_TONE[r.difficulty] ?? chipVars('--k-ink-3', '--k-sunk')}
+              >
+                {r.difficulty}
+              </span>
+            </div>
+          ))}
+          {genState.errors.length > 0 && (
+            <div className="mt-2">
+              <Problem message="部分题目生成异常" issues={genState.errors.slice(-3)} />
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+
+  const headerAndModeBar = (
+    <>
+      {/* Header */}
+      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-2">
+        <h1 className="text-[28px] font-[650] tracking-[0.01em] text-k-ink">面试题库</h1>
+        <span className="text-[15px] text-k-ink3">基于简历的面试题目管理与翻卡练习</span>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowGenerate(true)}
+            disabled={genState.phase === 'generating'}
+            className={btn}
+          >
+            {genState.phase === 'generating'
+              ? <Loader2 className="h-4 w-4 animate-spin" />
+              : <Sparkles className="h-4 w-4" />}
+            {genState.phase === 'generating' ? '生成中…' : '生成题目'}
+          </button>
+          {mode === 'browse' && (
+            <button
+              type="button"
+              onClick={() => switchMode('practice')}
+              disabled={!stats || stats.total_questions === 0}
+              className={btnPrimary}
+            >
+              <Play className="h-4 w-4" />
+              开始练习
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Mode tabs (k-seg) */}
+      <div className="mt-5 flex flex-wrap items-center gap-3">
+        <div className="k-seg" role="group" aria-label="面试题库模式">
+          <button
+            type="button"
+            aria-pressed={mode === 'browse'}
+            onClick={() => switchMode('browse')}
+          >
+            浏览题库{stats ? <small>{stats.total_questions}</small> : null}
+          </button>
+          <button
+            type="button"
+            aria-pressed={mode === 'practice'}
+            onClick={() => switchMode('practice')}
+          >
+            翻卡练习
+          </button>
+        </div>
+      </div>
+
+      {/* Generation progress banner — persistent across tab switches */}
+      {genBanner}
+    </>
+  )
+
+  // === GENERATE CONFIG MODAL (available across modes) ===
+  const generateModal = showGenerate && (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="生成面试题"
+    >
+      <div
+        className="absolute inset-0 bg-[color-mix(in_srgb,var(--k-ink)_22%,transparent)]"
+        onClick={() => setShowGenerate(false)}
+      />
+      <div
+        className="k-card relative w-full max-w-md rounded-sheet p-6"
+        style={{ boxShadow: 'var(--k-shadow-pop)' }}
+      >
+        <div className="mb-4 flex items-center justify-between">
+          <h3 className="text-[18px] font-[650] text-k-ink">生成面试题</h3>
+          <button
+            type="button"
+            onClick={() => setShowGenerate(false)}
+            className="rounded-full p-1.5 text-k-ink3 transition-colors hover:bg-k-sunk hover:text-k-ink"
+            aria-label="关闭"
+          >
+            <XIcon className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="space-y-4">
+          <div>
+            <label className="mb-1.5 block text-[13px] font-medium text-k-ink3">分类（留空=全部分类）</label>
+            <select
+              value={genCategory}
+              onChange={(e) => setGenCategory(e.target.value)}
+              className={field}
+            >
+              <option value="">所有分类（每类各生成）</option>
+              {categories.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
+            </select>
           </div>
-        ))}
-        {genState.errors.slice(-3).map((e, i) => (
-          <div key={`e${i}`} className="text-xs text-k-hot">✗ {e}</div>
-        ))}
+          <div>
+            <label className="mb-1.5 block text-[13px] font-medium text-k-ink3">聚焦项目（可选）</label>
+            <select
+              value={genProject}
+              onChange={(e) => setGenProject(e.target.value)}
+              className={field}
+            >
+              <option value="">不限项目</option>
+              <option value="yongtu-intern">用途科技实习</option>
+              <option value="smart-portal">智慧服务门户系统</option>
+              <option value="cloud-native-infra">云原生基础设施平台演进</option>
+              <option value="1qfm">个人音乐电台 1QFM</option>
+              <option value="knowledge-graph">AI Agent 知识图谱系统</option>
+            </select>
+          </div>
+          <div>
+            <label className="mb-1.5 block text-[13px] font-medium text-k-ink3">聚焦技能域（可选）</label>
+            <select
+              value={genSkillDomain}
+              onChange={(e) => setGenSkillDomain(e.target.value)}
+              className={field}
+            >
+              <option value="">不限技能域</option>
+              {skillDomains.map((d) => (
+                <option key={d.key} value={d.key}>{d.icon} {d.label}</option>
+              ))}
+            </select>
+            {genSkillDomain && (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {skillDomains.find((d) => d.key === genSkillDomain)?.sub_domains.map((s) => (
+                  <span key={s} className="k-chip plain" style={chipVars('--k-ink-3', '--k-sunk')}>
+                    {s}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+          <div>
+            <label className="mb-1.5 block text-[13px] font-medium text-k-ink3">聚焦关键词/主题（可选）</label>
+            <input
+              type="text"
+              value={genFocusTopic}
+              onChange={(e) => setGenFocusTopic(e.target.value)}
+              placeholder="例如：Redis 缓存一致性、Kubernetes 调度、限流降级"
+              className={field}
+            />
+            <p className="mt-1.5 text-[12px] text-k-ink4">
+              支持短主题或多个关键词（逗号分隔），当前版本按单个字符串透传。
+            </p>
+          </div>
+          <div>
+            <label className="mb-1.5 block text-[13px] font-medium text-k-ink3">每类生成题数</label>
+            <input
+              type="number"
+              min={1}
+              max={10}
+              value={genCount}
+              onChange={(e) => setGenCount(Number(e.target.value))}
+              className={`${field} k-num`}
+            />
+          </div>
+        </div>
+
+        <p className="mt-4 text-[12.5px] text-k-ink4">
+          点击「开始生成」后弹窗将关闭，生成在后台进行，你可以继续浏览其他页面。
+        </p>
+
+        <div className="mt-5 flex justify-end gap-2">
+          <button type="button" onClick={() => setShowGenerate(false)} className={btn}>
+            取消
+          </button>
+          <button type="button" onClick={handleGenerate} className={btnPrimary}>
+            <Sparkles className="h-4 w-4" />
+            开始生成
+          </button>
+        </div>
       </div>
     </div>
   )
@@ -269,95 +486,138 @@ export default function InterviewView({ onPreviewEntry, genState, genActions }: 
   if (mode === 'practice') {
     if (practiceSetup) {
       return (
-        <div className="space-y-6">
-          <div className="flex items-center gap-3">
-            <button onClick={() => setMode('browse')} className="p-2 rounded-lg hover:bg-k-sunk text-k-ink3 transition-colors">
-              <ArrowLeft className="w-5 h-5" />
-            </button>
-            <div className="p-2 bg-k-accent/10 text-k-accent rounded-lg">
-              <Play className="w-5 h-5" />
-            </div>
-            <div>
-              <h1 className="text-xl font-semibold text-k-ink">面试练习</h1>
-              <p className="text-sm text-k-ink4">翻卡练习，评估置信度</p>
+        <div className="mx-auto w-full max-w-[1180px] pb-16">
+          {headerAndModeBar}
+
+          <div className="k-card mx-auto mt-8 max-w-md p-6">
+            <h2 className="text-[18px] font-[650] text-k-ink">配置翻卡练习</h2>
+            <p className="mt-1 text-[13.5px] text-k-ink4">选择练习范围，翻卡后按掌握程度更新置信度</p>
+
+            <div className="mt-5 space-y-4">
+              <div>
+                <label className="mb-1.5 block text-[13px] font-medium text-k-ink3">分类</label>
+                <select
+                  value={practiceCategory}
+                  onChange={(e) => setPracticeCategory(e.target.value)}
+                  className={field}
+                >
+                  <option value="">所有分类</option>
+                  {categories.map((c) => (
+                    <option key={c.key} value={c.key}>{c.label} ({c.question_count})</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1.5 block text-[13px] font-medium text-k-ink3">项目</label>
+                <select
+                  value={practiceProject}
+                  onChange={(e) => setPracticeProject(e.target.value)}
+                  className={field}
+                >
+                  <option value="">所有项目</option>
+                  {projectOptions.map((p) => <option key={p} value={p}>{p}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1.5 block text-[13px] font-medium text-k-ink3">题数</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={practiceCount}
+                  onChange={(e) => setPracticeCount(Number(e.target.value))}
+                  className={`${field} k-num`}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={startPractice}
+                disabled={!stats || stats.total_questions === 0}
+                className={`${btnPrimary} mt-2 w-full py-2.5`}
+              >
+                <Play className="h-4 w-4" />
+                开始练习
+              </button>
             </div>
           </div>
 
-          {genBanner}
-
-          <div className="max-w-md mx-auto space-y-4 mt-8">
-            <div>
-              <label className="block text-sm text-k-ink3 mb-1">分类</label>
-              <select value={practiceCategory} onChange={e => setPracticeCategory(e.target.value)}
-                className="w-full bg-k-bg border border-k-line rounded-lg px-3 py-2 text-sm text-k-ink2 outline-none focus:border-k-accent">
-                <option value="">所有分类</option>
-                {categories.map(c => <option key={c.key} value={c.key}>{c.label} ({c.question_count})</option>)}
-              </select>
-            </div>
-            <div>
-              <label className="block text-sm text-k-ink3 mb-1">项目</label>
-              <select value={practiceProject} onChange={e => setPracticeProject(e.target.value)}
-                className="w-full bg-k-bg border border-k-line rounded-lg px-3 py-2 text-sm text-k-ink2 outline-none focus:border-k-accent">
-                <option value="">所有项目</option>
-                {projectOptions.map(p => <option key={p} value={p}>{p}</option>)}
-              </select>
-            </div>
-            <div>
-              <label className="block text-sm text-k-ink3 mb-1">题数</label>
-              <input type="number" min={1} max={50} value={practiceCount} onChange={e => setPracticeCount(Number(e.target.value))}
-                className="w-full bg-k-bg border border-k-line rounded-lg px-3 py-2 text-sm text-k-ink2 outline-none focus:border-k-accent" />
-            </div>
-            <button onClick={startPractice} disabled={!stats || stats.total_questions === 0}
-              className="w-full mt-4 py-3 bg-k-accent hover:bg-k-accent disabled:opacity-50 text-k-accent-contrast rounded-lg text-sm font-medium transition-colors">
-              开始练习
-            </button>
-          </div>
+          {generateModal}
         </div>
       )
     }
 
     if (practiceFinished) {
-      const remembered = practiceResults.filter(r => r.score === 3).length
-      const fuzzy = practiceResults.filter(r => r.score === 2).length
-      const forgot = practiceResults.filter(r => r.score === 1).length
+      const remembered = practiceResults.filter((r) => r.score === 3).length
+      const fuzzy = practiceResults.filter((r) => r.score === 2).length
+      const forgot = practiceResults.filter((r) => r.score === 1).length
 
       return (
-        <div className="space-y-6">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-k-ok/10 text-k-ok rounded-lg">
-              <Check className="w-5 h-5" />
+        <div className="mx-auto w-full max-w-[1180px] pb-16">
+          {headerAndModeBar}
+
+          <div className="k-card mx-auto mt-8 max-w-lg p-6">
+            <div className="flex items-center gap-3">
+              <div className="grid h-11 w-11 shrink-0 place-items-center rounded-panel bg-k-ok-soft text-k-ok">
+                <Check className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="text-[19px] font-[650] text-k-ink">本轮练习完成</h2>
+                <p className="text-[13.5px] text-k-ink4">共练习 {practiceCards.length} 道题目</p>
+              </div>
             </div>
-            <div>
-              <h1 className="text-xl font-semibold text-k-ink">练习完成</h1>
-              <p className="text-sm text-k-ink4">共 {practiceCards.length} 题</p>
+
+            <div className="mt-6 grid grid-cols-3 gap-3">
+              <div
+                className="rounded-card border px-4 py-4 text-center"
+                style={{
+                  background: 'var(--k-ok-soft)',
+                  borderColor: 'color-mix(in srgb, var(--k-ok) 25%, transparent)',
+                }}
+              >
+                <div className="k-num text-[28px] font-bold leading-none text-k-ok">{remembered}</div>
+                <div className="mt-1.5 text-[12.5px] text-k-ink3">记得</div>
+              </div>
+              <div
+                className="rounded-card border px-4 py-4 text-center"
+                style={{
+                  background: 'var(--k-amber-soft)',
+                  borderColor: 'color-mix(in srgb, var(--k-amber) 25%, transparent)',
+                }}
+              >
+                <div className="k-num text-[28px] font-bold leading-none text-k-amber-ink">{fuzzy}</div>
+                <div className="mt-1.5 text-[12.5px] text-k-ink3">模糊</div>
+              </div>
+              <div
+                className="rounded-card border px-4 py-4 text-center"
+                style={{
+                  background: 'var(--k-hot-soft)',
+                  borderColor: 'color-mix(in srgb, var(--k-hot) 25%, transparent)',
+                }}
+              >
+                <div className="k-num text-[28px] font-bold leading-none text-k-hot">{forgot}</div>
+                <div className="mt-1.5 text-[12.5px] text-k-ink3">忘了</div>
+              </div>
+            </div>
+
+            <div className="mt-6 flex justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => { setPracticeSetup(true); setPracticeResults([]) }}
+                className={btn}
+              >
+                再来一轮
+              </button>
+              <button
+                type="button"
+                onClick={() => switchMode('browse')}
+                className={btnPrimary}
+              >
+                返回题库
+              </button>
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-4 max-w-lg mx-auto">
-            <div className="p-4 rounded-xl border border-k-ok/40 bg-k-ok-soft text-center">
-              <div className="text-2xl font-bold text-k-ok">{remembered}</div>
-              <div className="text-xs text-k-ink3 mt-1">记得</div>
-            </div>
-            <div className="p-4 rounded-xl border border-k-amber/40 bg-k-amber-soft text-center">
-              <div className="text-2xl font-bold text-k-amber-ink">{fuzzy}</div>
-              <div className="text-xs text-k-ink3 mt-1">模糊</div>
-            </div>
-            <div className="p-4 rounded-xl border border-k-hot/40 bg-k-hot-soft text-center">
-              <div className="text-2xl font-bold text-k-hot">{forgot}</div>
-              <div className="text-xs text-k-ink3 mt-1">忘了</div>
-            </div>
-          </div>
-
-          <div className="flex justify-center gap-3 mt-6">
-            <button onClick={() => { setPracticeSetup(true); setPracticeResults([]) }}
-              className="px-4 py-2 bg-k-sunk hover:bg-k-muted text-k-ink2 rounded-lg text-sm transition-colors">
-              再来一轮
-            </button>
-            <button onClick={() => { setMode('browse'); setPracticeSetup(true); setPracticeResults([]) }}
-              className="px-4 py-2 bg-k-accent hover:bg-k-accent text-k-accent-contrast rounded-lg text-sm transition-colors">
-              返回题库
-            </button>
-          </div>
+          {generateModal}
         </div>
       )
     }
@@ -365,177 +625,217 @@ export default function InterviewView({ onPreviewEntry, genState, genActions }: 
     // Playing phase — flip card
     const card = practiceCards[practiceIndex]
     if (!card) return null
+    const categoryLabel = categories.find((c) => c.key === card.question.category)?.label || card.question.category
 
     return (
-      <div className="space-y-6">
-        <div className="flex items-center justify-between">
+      <div className="mx-auto w-full max-w-[1180px] pb-16">
+        {headerAndModeBar}
+
+        {/* Progress strip */}
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-y border-k-line-strong py-3">
           <div className="flex items-center gap-3">
-            <button onClick={() => { setMode('browse'); setPracticeSetup(true); setPracticeResults([]) }}
-              className="p-2 rounded-lg hover:bg-k-sunk text-k-ink3 transition-colors">
-              <ArrowLeft className="w-5 h-5" />
-            </button>
-            <span className="text-sm text-k-ink3">
+            <span className="k-num text-[18px] font-bold text-k-ink">
               {practiceIndex + 1} / {practiceCards.length}
             </span>
+            <span className="text-[12.5px] text-k-ink4">练习进度</span>
           </div>
-          <div className="flex items-center gap-2">
-            <span className={`px-2 py-0.5 text-xs rounded-md border ${DIFFICULTY_COLORS[card.question.difficulty] || ''}`}>
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className="k-chip"
+              style={DIFFICULTY_TONE[card.question.difficulty] ?? chipVars('--k-ink-3', '--k-sunk')}
+            >
               {card.question.difficulty}
             </span>
-            <span className="px-2 py-0.5 text-xs bg-k-sunk text-k-ink3 rounded-md">
-              {card.question.category}
+            <span className="k-chip plain" style={chipVars('--k-ink-3', '--k-sunk')}>
+              {categoryLabel}
             </span>
           </div>
         </div>
 
-        <div className="w-full h-1 bg-k-sunk rounded-full">
-          <div className="h-1 bg-k-accent rounded-full transition-all"
-            style={{ width: `${((practiceIndex + 1) / practiceCards.length) * 100}%` }} />
+        <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-k-sunk">
+          <div
+            className="h-full rounded-full bg-k-accent transition-all duration-300"
+            style={{ width: `${((practiceIndex + 1) / practiceCards.length) * 100}%` }}
+          />
         </div>
 
-        <div className="border border-k-line rounded-2xl overflow-hidden">
+        {/* Flip card */}
+        <article className="k-card mt-6 overflow-hidden">
           <div className="p-6">
-            <div className="text-lg font-medium text-k-ink mb-4">{card.question.title}</div>
-            <div className="flex flex-wrap gap-1.5 mb-4">
-              {(Array.isArray(card.question.domain) ? card.question.domain : [card.question.domain]).filter(Boolean).map(d => (
-                <span key={d as string} className="px-2 py-0.5 text-xs bg-k-sunk text-k-ink3 rounded">{d as string}</span>
-              ))}
-              {card.question.tags.map(t => (
-                <span key={t} className="px-2 py-0.5 text-xs bg-k-surface text-k-ink4 rounded">{t}</span>
+            <h2 className="text-[20px] font-[650] leading-[1.5] text-k-ink">{card.question.title}</h2>
+            <div className="mt-4 flex flex-wrap gap-1.5">
+              {(Array.isArray(card.question.domain) ? card.question.domain : [card.question.domain])
+                .filter(Boolean)
+                .map((d) => (
+                  <span key={d as string} className="k-chip plain" style={chipVars('--k-accent', '--k-accent-soft')}>
+                    {d as string}
+                  </span>
+                ))}
+              {card.question.tags.map((t) => (
+                <span key={t} className="k-chip plain" style={chipVars('--k-ink-3', '--k-sunk')}>
+                  #{t}
+                </span>
               ))}
             </div>
             {card.question.project && (
-              <div className="text-xs text-k-ink4">项目: {card.question.project}</div>
+              <div className="mt-3 text-[13px] text-k-ink4">
+                关联项目：<span className="text-k-ink2">{card.question.project}</span>
+              </div>
             )}
           </div>
 
-          {!showAnswer && (
-            <button onClick={() => setShowAnswer(true)}
-              className="w-full py-4 border-t border-k-line bg-k-surface/40 hover:bg-k-sunk/60 text-k-ink2 text-sm font-medium flex items-center justify-center gap-2 transition-colors">
-              <Eye className="w-4 h-4" /> 查看答案
+          {!showAnswer ? (
+            <button
+              type="button"
+              onClick={() => setShowAnswer(true)}
+              className="flex w-full items-center justify-center gap-2 border-t border-k-line-soft bg-k-sunk/40 py-4 text-[14px] font-medium text-k-ink2 transition-colors hover:bg-k-sunk hover:text-k-ink"
+            >
+              <Eye className="h-4 w-4" />
+              查看答案
             </button>
-          )}
-
-          {showAnswer && (
-            <div className="border-t border-k-line p-6 bg-k-surface/20">
-              <div className="text-xs text-k-ink4 mb-3 font-medium">
-                框架: {card.question.answer_framework}
+          ) : (
+            <div className="border-t border-k-line-soft bg-k-sunk/30 p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-[13px] text-k-ink3">
+                  <span className="text-k-ink4">作答框架</span>
+                  <span className="k-chip plain" style={chipVars('--k-violet', '--k-violet-soft')}>
+                    {card.question.answer_framework || '结构化作答'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onPreviewEntry?.(card.question.id)}
+                  className="inline-flex items-center gap-1 text-[13px] font-medium text-k-accent transition-opacity hover:opacity-80"
+                >
+                  查看完整条目详情
+                  <ArrowUpRight className="h-3.5 w-3.5" />
+                </button>
               </div>
-              <div className="text-sm text-k-ink2 whitespace-pre-wrap">
-                点击下方链接查看完整答案
-              </div>
 
-              <div className="flex gap-3 mt-6">
-                <button onClick={() => handleScore(1)}
-                  className="flex-1 py-3 rounded-xl border border-k-hot/40 bg-k-hot-soft text-k-hot text-sm font-medium hover:bg-k-hot-soft transition-colors">
+              <div className="mt-5 grid grid-cols-3 gap-3">
+                <button
+                  type="button"
+                  onClick={() => handleScore(1)}
+                  style={{
+                    background: 'var(--k-hot-soft)',
+                    borderColor: 'color-mix(in srgb, var(--k-hot) 30%, transparent)',
+                  }}
+                  className="rounded-card border py-3 text-[14px] font-semibold text-k-hot transition-opacity hover:opacity-85"
+                >
                   忘了
                 </button>
-                <button onClick={() => handleScore(2)}
-                  className="flex-1 py-3 rounded-xl border border-k-amber/40 bg-k-amber-soft text-k-amber-ink text-sm font-medium hover:bg-k-amber-soft transition-colors">
+                <button
+                  type="button"
+                  onClick={() => handleScore(2)}
+                  style={{
+                    background: 'var(--k-amber-soft)',
+                    borderColor: 'color-mix(in srgb, var(--k-amber) 30%, transparent)',
+                  }}
+                  className="rounded-card border py-3 text-[14px] font-semibold text-k-amber-ink transition-opacity hover:opacity-85"
+                >
                   模糊
                 </button>
-                <button onClick={() => handleScore(3)}
-                  className="flex-1 py-3 rounded-xl border border-k-ok/40 bg-k-ok-soft text-k-ok text-sm font-medium hover:bg-k-ok-soft transition-colors">
+                <button
+                  type="button"
+                  onClick={() => handleScore(3)}
+                  style={{
+                    background: 'var(--k-ok-soft)',
+                    borderColor: 'color-mix(in srgb, var(--k-ok) 30%, transparent)',
+                  }}
+                  className="rounded-card border py-3 text-[14px] font-semibold text-k-ok transition-opacity hover:opacity-85"
+                >
                   记得
                 </button>
               </div>
             </div>
           )}
-        </div>
+        </article>
 
-        {showAnswer && (
-          <button onClick={() => onPreviewEntry?.(card.question.id)}
-            className="w-full text-center text-xs text-k-accent hover:text-k-accent transition-colors">
-            点击查看完整条目详情
-          </button>
-        )}
+        {generateModal}
       </div>
     )
   }
 
   // === BROWSE MODE ===
-
   if (loading && !stats) {
     return (
-      <div className="h-[60vh] flex items-center justify-center">
-        <Loader2 className="w-6 h-6 animate-spin text-k-ink4" />
+      <div className="mx-auto w-full max-w-[1180px] pb-16">
+        <div className="flex flex-wrap items-baseline gap-x-4 gap-y-2">
+          <h1 className="text-[28px] font-[650] tracking-[0.01em] text-k-ink">面试题库</h1>
+          <span className="text-[15px] text-k-ink3">基于简历的面试题目管理与翻卡练习</span>
+        </div>
+        <div className="mt-16 flex items-center justify-center gap-2 text-[14px] text-k-ink4">
+          <Loader2 className="h-4 w-4 animate-spin" />
+          读取中…
+        </div>
       </div>
     )
   }
 
+  const statItems: [string | number, string, string?][] = stats
+    ? [
+        [stats.total_questions, '道面试题'],
+        [`${Object.keys(stats.category_distribution).length}/${categories.length}`, '分类覆盖'],
+        [
+          `E${stats.difficulty_distribution.easy || 0} / M${stats.difficulty_distribution.medium || 0} / H${stats.difficulty_distribution.hard || 0}`,
+          '难度分布',
+        ],
+        [stats.needs_review, '道待复习', stats.needs_review > 0 ? 'var(--k-amber-ink)' : undefined],
+      ]
+    : []
+
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <div className="p-2 bg-k-violet/10 text-k-violet rounded-lg">
-            <Briefcase className="w-5 h-5" />
-          </div>
-          <div>
-            <h1 className="text-xl font-semibold text-k-ink">面试题库</h1>
-            <p className="text-sm text-k-ink4">基于简历的面试题目管理与练习</p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => setShowGenerate(true)}
-            disabled={genState.phase === 'generating'}
-            className="flex items-center gap-2 px-4 py-2.5 bg-k-sunk hover:bg-k-muted disabled:opacity-50 text-k-ink2 rounded-lg text-sm font-medium transition-colors"
-          >
-            {genState.phase === 'generating'
-              ? <Loader2 className="w-4 h-4 animate-spin" />
-              : <Sparkles className="w-4 h-4" />}
-            {genState.phase === 'generating' ? '生成中...' : '生成题目'}
-          </button>
-          <button onClick={() => { setMode('practice'); setPracticeSetup(true) }}
-            disabled={!stats || stats.total_questions === 0}
-            className="flex items-center gap-2 px-4 py-2.5 bg-k-accent hover:bg-k-accent disabled:opacity-50 text-k-accent-contrast rounded-lg text-sm font-medium transition-colors">
-            <Play className="w-4 h-4" /> 开始练习
-          </button>
-        </div>
-      </div>
+    <div className="mx-auto w-full max-w-[1180px] pb-16">
+      {headerAndModeBar}
 
-      {/* Generation progress banner — persistent across tab switches */}
-      {genBanner}
-
-      {/* Stats Cards */}
-      {stats && (
-        <div className="grid grid-cols-4 gap-4">
-          <StatCard label="总题数" value={stats.total_questions} />
-          <StatCard label="分类覆盖" value={`${Object.keys(stats.category_distribution).length}/${categories.length}`} />
-          <StatCard
-            label="难度分布"
-            value={`E${stats.difficulty_distribution.easy || 0} M${stats.difficulty_distribution.medium || 0} H${stats.difficulty_distribution.hard || 0}`}
-          />
-          <StatCard label="待复习" value={stats.needs_review} accent={stats.needs_review > 0} />
+      {/* Metrics Strip */}
+      {statItems.length > 0 && (
+        <div className="mt-5 grid grid-cols-2 gap-x-8 gap-y-3 border-y border-k-line-strong py-3 sm:flex sm:flex-wrap sm:items-baseline">
+          {statItems.map(([n, unit, color]) => (
+            <span key={unit} className="inline-flex items-baseline gap-1.5">
+              <span
+                className="k-num text-[23px] font-bold leading-none tracking-[-0.02em] text-k-ink"
+                style={color ? { color } : undefined}
+              >
+                {n}
+              </span>
+              <span className="text-[12.5px] text-k-ink4">{unit}</span>
+            </span>
+          ))}
         </div>
       )}
 
       {/* Category Cards */}
-      <div>
-        <h2 className="text-sm font-medium text-k-ink3 mb-3">题目分类</h2>
-        <div className="grid grid-cols-4 gap-3">
-          {categories.map((c) => (
-            <div
-              key={c.key}
-              onClick={() => { setFilterCategory(filterCategory === c.key ? '' : c.key); setFilterTag(''); setPage(1) }}
-              className={`p-3 rounded-xl border transition-colors cursor-pointer ${
-                filterCategory === c.key
-                  ? 'border-k-accent/50 bg-k-accent/5'
-                  : 'border-k-line bg-k-surface/40 hover:border-k-line-strong'
-              }`}
-            >
-              <div className="flex items-center justify-between mb-1">
-                <span className="text-sm font-medium text-k-ink">
-                  {CATEGORY_ICONS[c.key] || '📋'} {c.label}
-                </span>
-                <span className="text-xs text-k-ink4">{c.question_count} 题</span>
-              </div>
-              <div className="text-xs text-k-ink4 line-clamp-1">{c.description}</div>
-            </div>
-          ))}
+      <Section title="题目分类" aside="点击卡片快速按分类筛选">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+          {categories.map((c) => {
+            const active = filterCategory === c.key
+            return (
+              <button
+                key={c.key}
+                type="button"
+                onClick={() => { setFilterCategory(active ? '' : c.key); setFilterTag(''); setPage(1) }}
+                className={`min-w-0 rounded-card border px-4 py-3 text-left transition-colors ${
+                  active
+                    ? 'border-k-accent bg-k-accent-soft'
+                    : 'k-card k-card-hover'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-[14px] font-[600] text-k-ink">
+                    {CATEGORY_ICONS[c.key] || '📋'} {c.label}
+                  </span>
+                  <span className="k-chip plain shrink-0" style={active ? chipVars('--k-accent', '--k-accent-soft') : chipVars('--k-ink-3', '--k-sunk')}>
+                    <span className="k-num">{c.question_count}</span> 题
+                  </span>
+                </div>
+                <div className="mt-1 line-clamp-1 text-[12px] text-k-ink4">{c.description}</div>
+              </button>
+            )
+          })}
           {simulationSets.length > 0 && (
-            <div
+            <button
+              type="button"
               onClick={() => {
                 if (filterTag === 'mock-simulation') {
                   setFilterTag('')
@@ -545,279 +845,227 @@ export default function InterviewView({ onPreviewEntry, genState, genActions }: 
                 }
                 setPage(1)
               }}
-              className={`p-3 rounded-xl border transition-colors cursor-pointer ${
+              className={`min-w-0 rounded-card border px-4 py-3 text-left transition-colors ${
                 filterTag === 'mock-simulation'
-                  ? 'border-k-accent/50 bg-k-accent/5'
-                  : 'border-k-line bg-k-surface/40 hover:border-k-line-strong'
+                  ? 'border-k-accent bg-k-accent-soft'
+                  : 'k-card k-card-hover'
               }`}
             >
-              <div className="flex items-center justify-between mb-1">
-                <span className="text-sm font-medium text-k-ink">
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate text-[14px] font-[600] text-k-ink">
                   🎯 面试模拟
                 </span>
-                <span className="text-xs text-k-ink4">{simulationTotal} 题</span>
+                <span
+                  className="k-chip plain shrink-0"
+                  style={filterTag === 'mock-simulation' ? chipVars('--k-accent', '--k-accent-soft') : chipVars('--k-violet', '--k-violet-soft')}
+                >
+                  <span className="k-num">{simulationTotal}</span> 题
+                </span>
               </div>
-              <div className="text-xs text-k-ink4 line-clamp-1">高频大厂非算法拷打题</div>
-            </div>
+              <div className="mt-1 line-clamp-1 text-[12px] text-k-ink4">高频大厂非算法拷打题</div>
+            </button>
           )}
         </div>
-      </div>
+      </Section>
 
       {/* Special topic section — only shown when mock-simulation filter is active */}
       {simulationSets.length > 0 && filterTag === 'mock-simulation' && (
-        <div>
-          <div className="flex items-center justify-between mb-3">
-            <div>
-              <h2 className="text-sm font-medium text-k-ink2">专题区 · 面试模拟</h2>
-              <p className="text-xs text-k-ink4 mt-1">
-                基于当前简历与关联源码仓库整理的高频大厂非算法拷打题，答案内附源码依据。
-              </p>
-            </div>
+        <Section
+          title="专题区 · 面试模拟"
+          aside="基于当前简历与关联源码仓库整理的高频大厂非算法拷打题，答案内附源码依据"
+        >
+          <div className="mb-3 flex justify-end">
             <button
+              type="button"
               onClick={() => {
                 setFilterTag(filterTag === 'mock-simulation' ? '' : 'mock-simulation')
                 setPage(1)
               }}
-              className={`px-3 py-1.5 text-xs rounded-lg border transition-colors ${
-                filterTag === 'mock-simulation'
-                  ? 'border-k-accent/40 bg-k-accent/10 text-k-accent'
-                  : 'border-k-line bg-k-surface/40 text-k-ink3 hover:border-k-line-strong hover:text-k-ink2'
-              }`}
+              className={btn}
             >
               {filterTag === 'mock-simulation' ? '取消只看专题' : '只看专题'}
             </button>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid gap-3 sm:grid-cols-2">
             {simulationSets.map((q) => (
               <button
                 key={q.id}
+                type="button"
                 onClick={() => onPreviewEntry?.(q.id)}
-                className="text-left p-4 rounded-xl border border-k-line bg-k-surface/40 hover:border-k-accent/40 hover:bg-k-surface/70 transition-colors"
+                className="k-card k-card-hover min-w-0 p-4 text-left"
               >
-                <div className="flex items-start justify-between gap-3 mb-2">
-                  <div className="text-sm font-medium text-k-ink leading-6">{q.title}</div>
-                  <span className={`shrink-0 px-2 py-0.5 text-[11px] rounded-md border ${DIFFICULTY_COLORS[q.difficulty] || ''}`}>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="text-[15px] font-[600] leading-[1.5] text-k-ink">{q.title}</div>
+                  <span
+                    className="k-chip shrink-0"
+                    style={DIFFICULTY_TONE[q.difficulty] ?? chipVars('--k-ink-3', '--k-sunk')}
+                  >
                     {q.difficulty}
                   </span>
                 </div>
-                <div className="text-xs text-k-ink4 mb-3">
-                  {categories.find(c => c.key === q.category)?.label || q.category}
+                <div className="mt-1.5 text-[12.5px] text-k-ink4">
+                  {categories.find((c) => c.key === q.category)?.label || q.category}
                   {q.project ? ` · ${q.project}` : ''}
                 </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {q.tags.filter(t => t !== 'mock-simulation').slice(0, 4).map(tag => (
-                    <span key={tag} className="px-2 py-0.5 text-[11px] bg-k-sunk text-k-ink3 rounded">
-                      {tag}
-                    </span>
-                  ))}
-                </div>
+                {q.tags.filter((t) => t !== 'mock-simulation').length > 0 && (
+                  <div className="mt-3 flex flex-wrap gap-1.5">
+                    {q.tags.filter((t) => t !== 'mock-simulation').slice(0, 4).map((tag) => (
+                      <span key={tag} className="k-chip plain" style={chipVars('--k-ink-3', '--k-sunk')}>
+                        {tag}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </button>
             ))}
           </div>
-        </div>
+        </Section>
       )}
 
-      {/* Filters */}
-      <div className="flex items-center gap-3">
-        <div className="relative flex-1">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-k-ink4" />
-          <input
-            type="text"
-            placeholder="搜索题目..."
-            value={searchQuery}
-            onChange={(e) => { setSearchQuery(e.target.value); setPage(1) }}
-            className="w-full pl-10 pr-4 py-2 bg-k-bg border border-k-line rounded-lg text-sm text-k-ink2 outline-none focus:border-k-accent placeholder:text-k-ink4"
-          />
-        </div>
-        <div className="flex items-center gap-2">
-          <Filter className="w-4 h-4 text-k-ink4" />
-          <select value={filterCategory} onChange={(e) => { setFilterCategory(e.target.value); setPage(1) }}
-            className="bg-k-bg border border-k-line rounded-lg px-3 py-2 text-sm text-k-ink2 outline-none focus:border-k-accent">
+      {/* Question List */}
+      <Section title="题目列表" aside={`共 ${total} 题`}>
+        {/* Filters */}
+        <div className="mb-4 flex flex-wrap items-center gap-2.5">
+          <label className="k-search min-w-[220px] flex-1">
+            <Search className="h-4 w-4 shrink-0" />
+            <input
+              type="text"
+              placeholder="搜索题目…"
+              value={searchQuery}
+              onChange={(e) => { setSearchQuery(e.target.value); setPage(1) }}
+              aria-label="搜索面试题"
+            />
+          </label>
+          <select
+            value={filterCategory}
+            onChange={(e) => { setFilterCategory(e.target.value); setPage(1) }}
+            aria-label="按分类筛选"
+            className={`${field} !w-auto min-w-[124px]`}
+          >
             <option value="">所有分类</option>
-            {categories.map(c => <option key={c.key} value={c.key}>{c.label}</option>)}
+            {categories.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
           </select>
-          <select value={filterProject} onChange={(e) => { setFilterProject(e.target.value); setPage(1) }}
-            className="bg-k-bg border border-k-line rounded-lg px-3 py-2 text-sm text-k-ink2 outline-none focus:border-k-accent">
+          <select
+            value={filterProject}
+            onChange={(e) => { setFilterProject(e.target.value); setPage(1) }}
+            aria-label="按项目筛选"
+            className={`${field} !w-auto min-w-[124px]`}
+          >
             <option value="">所有项目</option>
-            {projectOptions.map(p => <option key={p} value={p}>{p}</option>)}
+            {projectOptions.map((p) => <option key={p} value={p}>{p}</option>)}
           </select>
-          <select value={filterDifficulty} onChange={(e) => { setFilterDifficulty(e.target.value); setPage(1) }}
-            className="bg-k-bg border border-k-line rounded-lg px-3 py-2 text-sm text-k-ink2 outline-none focus:border-k-accent">
+          <select
+            value={filterDifficulty}
+            onChange={(e) => { setFilterDifficulty(e.target.value); setPage(1) }}
+            aria-label="按难度筛选"
+            className={`${field} !w-auto min-w-[116px]`}
+          >
             <option value="">所有难度</option>
             <option value="easy">Easy</option>
             <option value="medium">Medium</option>
             <option value="hard">Hard</option>
           </select>
-          <select value={filterTag} onChange={(e) => { setFilterTag(e.target.value); setPage(1) }}
-            className="bg-k-bg border border-k-line rounded-lg px-3 py-2 text-sm text-k-ink2 outline-none focus:border-k-accent">
+          <select
+            value={filterTag}
+            onChange={(e) => { setFilterTag(e.target.value); setPage(1) }}
+            aria-label="按标签筛选"
+            className={`${field} !w-auto min-w-[124px]`}
+          >
             <option value="">所有标签</option>
-            {tagOptions.map(tag => <option key={tag} value={tag}>{tag}</option>)}
+            {tagOptions.map((tag) => <option key={tag} value={tag}>{tag}</option>)}
           </select>
         </div>
-      </div>
 
-      {/* Question Table */}
-      <div className="border border-k-line/80 rounded-xl overflow-hidden">
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="border-b border-k-line/80 bg-k-surface/40">
-              <th className="text-left px-4 py-3 text-k-ink4 font-medium">标题</th>
-              <th className="text-left px-4 py-3 text-k-ink4 font-medium w-24">分类</th>
-              <th className="text-left px-4 py-3 text-k-ink4 font-medium w-32">项目</th>
-              <th className="text-left px-4 py-3 text-k-ink4 font-medium w-20">难度</th>
-              <th className="text-right px-4 py-3 text-k-ink4 font-medium w-20">置信度</th>
-            </tr>
-          </thead>
-          <tbody>
-            {questions.length === 0 ? (
-              <tr>
-                <td colSpan={5} className="text-center py-12 text-k-ink4">
-                  {loading ? '加载中...' : '暂无题目，点击「生成题目」开始'}
-                </td>
-              </tr>
-            ) : (
-              questions.map((q) => (
-                <tr
-                  key={q.id}
-                  className="border-b border-k-line/40 hover:bg-k-surface/40 cursor-pointer transition-colors"
-                  onClick={() => onPreviewEntry?.(q.id)}
-                >
-                  <td className="px-4 py-3 text-k-ink">{q.title}</td>
-                  <td className="px-4 py-3">
-                    <span className="px-1.5 py-0.5 text-xs bg-k-sunk text-k-ink3 rounded">
-                      {categories.find(c => c.key === q.category)?.label || q.category}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-xs text-k-ink4 truncate max-w-[120px]">
-                    {q.project || '—'}
-                  </td>
-                  <td className="px-4 py-3">
-                    <span className={`px-2 py-0.5 text-xs rounded-md border ${DIFFICULTY_COLORS[q.difficulty] || 'text-k-ink3'}`}>
-                      {q.difficulty}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-right">
-                    <ConfidenceBadge value={q.confidence} />
-                  </td>
+        {/* Question Table */}
+        <div className="k-card overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-[14px]">
+              <thead>
+                <tr className="border-b border-k-line bg-k-sunk/60 text-[12.5px] text-k-ink4">
+                  <th className="px-4 py-3 text-left font-medium">标题</th>
+                  <th className="w-28 px-4 py-3 text-left font-medium">分类</th>
+                  <th className="w-36 px-4 py-3 text-left font-medium">项目</th>
+                  <th className="w-24 px-4 py-3 text-left font-medium">难度</th>
+                  <th className="w-20 px-4 py-3 text-right font-medium">置信度</th>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      {/* Pagination */}
-      {totalPages > 1 && (
-        <div className="flex items-center justify-between text-sm">
-          <span className="text-k-ink4">共 {total} 题</span>
-          <div className="flex items-center gap-2">
-            <button disabled={page <= 1} onClick={() => setPage(p => p - 1)}
-              className="p-1.5 rounded-lg bg-k-surface border border-k-line disabled:opacity-30 hover:bg-k-sunk transition-colors">
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <span className="text-k-ink3 px-2">{page} / {totalPages}</span>
-            <button disabled={page >= totalPages} onClick={() => setPage(p => p + 1)}
-              className="p-1.5 rounded-lg bg-k-surface border border-k-line disabled:opacity-30 hover:bg-k-sunk transition-colors">
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Generate Config Modal */}
-      {showGenerate && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-k-bg/60 backdrop-blur-sm">
-          <div className="bg-k-surface border border-k-line rounded-2xl w-full max-w-md p-6 shadow-2xl">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-lg font-semibold text-k-ink">生成面试题</h3>
-              <button onClick={() => setShowGenerate(false)} className="p-1 rounded-lg hover:bg-k-sunk text-k-ink3">
-                <XIcon className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-4">
-              <div>
-                <label className="block text-sm text-k-ink3 mb-1">分类（留空=全部分类）</label>
-                <select value={genCategory} onChange={e => setGenCategory(e.target.value)}
-                  className="w-full bg-k-bg border border-k-line rounded-lg px-3 py-2 text-sm text-k-ink2 outline-none focus:border-k-accent">
-                  <option value="">所有分类（每类各生成）</option>
-                  {categories.map(c => <option key={c.key} value={c.key}>{c.label}</option>)}
-                </select>
-              </div>
-              <div>
-                <label className="block text-sm text-k-ink3 mb-1">聚焦项目（可选）</label>
-                <select value={genProject} onChange={e => setGenProject(e.target.value)}
-                  className="w-full bg-k-bg border border-k-line rounded-lg px-3 py-2 text-sm text-k-ink2 outline-none focus:border-k-accent">
-                  <option value="">不限项目</option>
-                  <option value="yongtu-intern">用途科技实习</option>
-                  <option value="smart-portal">智慧服务门户系统</option>
-                  <option value="cloud-native-infra">云原生基础设施平台演进</option>
-                  <option value="1qfm">个人音乐电台 1QFM</option>
-                  <option value="knowledge-graph">AI Agent 知识图谱系统</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-sm text-k-ink3 mb-1">聚焦技能域（可选）</label>
-                <select value={genSkillDomain} onChange={e => setGenSkillDomain(e.target.value)}
-                  className="w-full bg-k-bg border border-k-line rounded-lg px-3 py-2 text-sm text-k-ink2 outline-none focus:border-k-accent">
-                  <option value="">不限技能域</option>
-                  {skillDomains.map(d => (
-                    <option key={d.key} value={d.key}>{d.icon} {d.label}</option>
-                  ))}
-                </select>
-                {genSkillDomain && (
-                  <div className="mt-1.5 flex flex-wrap gap-1">
-                    {skillDomains.find(d => d.key === genSkillDomain)?.sub_domains.map(s => (
-                      <span key={s} className="px-1.5 py-0.5 text-xs bg-k-sunk text-k-ink4 rounded">{s}</span>
-                    ))}
-                  </div>
+              </thead>
+              <tbody className="divide-y divide-k-line-soft">
+                {questions.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-12 text-center text-[14px] text-k-ink4">
+                      {loading ? '读取中…' : '暂无题目，点击「生成题目」开始'}
+                    </td>
+                  </tr>
+                ) : (
+                  questions.map((q) => (
+                    <tr
+                      key={q.id}
+                      className="cursor-pointer transition-colors hover:bg-k-sunk/60"
+                      onClick={() => onPreviewEntry?.(q.id)}
+                    >
+                      <td className="px-4 py-3 font-medium text-k-ink">{q.title}</td>
+                      <td className="px-4 py-3">
+                        <span className="k-chip plain" style={chipVars('--k-ink-3', '--k-sunk')}>
+                          {categories.find((c) => c.key === q.category)?.label || q.category}
+                        </span>
+                      </td>
+                      <td className="max-w-[140px] truncate px-4 py-3 text-[12.5px] text-k-ink4">
+                        {q.project || '—'}
+                      </td>
+                      <td className="px-4 py-3">
+                        <span
+                          className="k-chip"
+                          style={DIFFICULTY_TONE[q.difficulty] ?? chipVars('--k-ink-3', '--k-sunk')}
+                        >
+                          {q.difficulty}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <ConfidenceBadge value={q.confidence} />
+                      </td>
+                    </tr>
+                  ))
                 )}
-              </div>
-              <div>
-                <label className="block text-sm text-k-ink3 mb-1">聚焦关键词/主题（可选）</label>
-                <input
-                  type="text"
-                  value={genFocusTopic}
-                  onChange={e => setGenFocusTopic(e.target.value)}
-                  placeholder="例如：Redis 缓存一致性、Kubernetes 调度、限流降级"
-                  className="w-full bg-k-bg border border-k-line rounded-lg px-3 py-2 text-sm text-k-ink2 outline-none focus:border-k-accent placeholder:text-k-ink4"
-                />
-                <p className="mt-1 text-xs text-k-ink4">支持短主题或多个关键词（逗号分隔），当前版本按单个字符串透传。</p>
-              </div>
-              <div>
-                <label className="block text-sm text-k-ink3 mb-1">每类生成题数</label>
-                <input type="number" min={1} max={10} value={genCount} onChange={e => setGenCount(Number(e.target.value))}
-                  className="w-full bg-k-bg border border-k-line rounded-lg px-3 py-2 text-sm text-k-ink2 outline-none focus:border-k-accent" />
-              </div>
-            </div>
+              </tbody>
+            </table>
+          </div>
+        </div>
 
-            <p className="mt-4 text-xs text-k-ink4">
-              点击「开始生成」后弹窗将关闭，生成在后台进行，你可以继续浏览其他页面。
-            </p>
-
-            <div className="flex justify-end gap-2 mt-4">
-              <button onClick={() => setShowGenerate(false)}
-                className="px-4 py-2 bg-k-sunk hover:bg-k-muted text-k-ink2 rounded-lg text-sm transition-colors">
-                取消
+        {/* Pagination */}
+        {totalPages > 1 && (
+          <div className="mt-4 flex items-center justify-between text-[13.5px]">
+            <span className="k-num text-k-ink4">共 {total} 题</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => p - 1)}
+                className={btn}
+                aria-label="上一页"
+              >
+                <ChevronLeft className="h-4 w-4" />
+                上一页
               </button>
-              <button onClick={handleGenerate}
-                className="px-4 py-2 bg-k-accent hover:bg-k-accent text-k-accent-contrast rounded-lg text-sm font-medium transition-colors flex items-center gap-2">
-                <Sparkles className="w-4 h-4" /> 开始生成
+              <span className="k-num px-2 text-k-ink3">
+                {page} / {totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={page >= totalPages}
+                onClick={() => setPage((p) => p + 1)}
+                className={btn}
+                aria-label="下一页"
+              >
+                下一页
+                <ChevronRight className="h-4 w-4" />
               </button>
             </div>
           </div>
-        </div>
-      )}
-    </div>
-  )
-}
+        )}
+      </Section>
 
-function StatCard({ label, value, accent }: { label: string; value: string | number; accent?: boolean }) {
-  return (
-    <div className="p-4 rounded-xl border border-k-line/80 bg-k-surface/40">
-      <div className="text-xs text-k-ink4 mb-1">{label}</div>
-      <div className={`text-lg font-semibold ${accent ? 'text-k-amber-ink' : 'text-k-ink'}`}>{value}</div>
+      {generateModal}
     </div>
   )
 }
@@ -826,5 +1074,5 @@ function ConfidenceBadge({ value }: { value: number | null }) {
   if (value === null || value === undefined) return <span className="text-k-ink4">—</span>
   const pct = Math.round(value * 100)
   const color = pct >= 80 ? 'text-k-ok' : pct >= 50 ? 'text-k-amber-ink' : 'text-k-hot'
-  return <span className={`text-xs font-mono ${color}`}>{pct}%</span>
+  return <span className={`k-mono text-[12.5px] font-medium ${color}`}>{pct}%</span>
 }

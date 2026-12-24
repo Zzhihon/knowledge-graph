@@ -7,7 +7,7 @@ import { Search, X, Loader2, Workflow, FileText, LayoutGrid, Package } from 'luc
 import { get } from '../api/client'
 import { hub, type Rule } from '../api/hub'
 import { cronInfo } from '../lib/hub'
-import type { Module } from '../lib/modules'
+import { sectionOf, type Module } from '../lib/modules'
 import type { ArtifactSearchHit, ArtifactSearchResponse, TypeaheadResponse, TypeaheadResult } from '../types'
 
 interface Props {
@@ -104,8 +104,19 @@ export default function SearchOverlay({ open, onClose, onSelectEntry, modules = 
     const q = query.trim().toLowerCase()
     if (!q) return []
     const pages = modules
-      .filter((m) => !m.hidden && (m.label.toLowerCase().includes(q) || m.id.includes(q) || (m.blurb ?? '').toLowerCase().includes(q)))
-      .slice(0, 4)
+      .filter((m) => {
+        if (m.hidden) return false
+        const sec = sectionOf(m.id)
+        return (
+          m.label.toLowerCase().includes(q)
+          || (m.tabLabel ?? '').toLowerCase().includes(q)
+          || sec.label.toLowerCase().includes(q)
+          || m.id.includes(q)
+          || (m.aliases ?? []).some((a) => a.toLowerCase().includes(q))
+          || (m.blurb ?? '').toLowerCase().includes(q)
+        )
+      })
+      .slice(0, 5)
       .map((m): Hit => ({ kind: 'page', key: `page:${m.id}`, page: m }))
     const ruleHits = matchRules(rules ?? [], q).slice(0, 6).map((r): Hit => ({ kind: 'rule', key: `rule:${r.name}`, rule: r }))
     const entryHits = results.map((r): Hit => ({ kind: 'entry', key: `entry:${r.id}`, entry: r }))
@@ -264,15 +275,20 @@ export default function SearchOverlay({ open, onClose, onSelectEntry, modules = 
                         </div>
                       </>
                     )}
-                    {h.kind === 'page' && (
-                      <>
-                        <div className="truncate text-sm text-k-ink">
-                          {h.page.label}
-                          {h.page.status === 'planned' && <span className="ml-2 text-[11px] text-k-ink4">规划中 #{h.page.issue}</span>}
-                        </div>
-                        {h.page.blurb && <div className="mt-0.5 truncate text-[11.5px] text-k-ink4">{h.page.blurb}</div>}
-                      </>
-                    )}
+                    {h.kind === 'page' && (() => {
+                      const sec = sectionOf(h.page.id)
+                      const prefix = sec.label !== h.page.label ? `${sec.label} › ` : ''
+                      return (
+                        <>
+                          <div className="truncate text-sm text-k-ink">
+                            {prefix && <span className="text-k-ink4">{prefix}</span>}
+                            {h.page.label}
+                            {h.page.status === 'planned' && <span className="ml-2 text-[11px] text-k-ink4">规划中 #{h.page.issue}</span>}
+                          </div>
+                          {h.page.blurb && <div className="mt-0.5 truncate text-[11.5px] text-k-ink4">{h.page.blurb}</div>}
+                        </>
+                      )
+                    })()}
                   </div>
                   {h.kind === 'entry' && (
                     <div className="flex shrink-0 flex-col items-end gap-1 pt-0.5">

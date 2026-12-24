@@ -1,7 +1,9 @@
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useCallback, type CSSProperties } from 'react'
 import { ArrowLeft, Search, ArrowUpDown, ArrowDown, ArrowUp } from 'lucide-react'
-import EntryPreview from '../components/EntryPreview'
-import type { DomainOverview, DomainEntry } from '../types'
+import { get } from '../api/client'
+import { useReader } from '../lib/library'
+import { Problem, Section, btn } from '../components/k/HubBits'
+import type { DomainOverview, EntryDetail } from '../types'
 
 type SortKey = 'date' | 'confidence' | 'title'
 type SortDir = 'asc' | 'desc'
@@ -9,7 +11,13 @@ type SortDir = 'asc' | 'desc'
 interface DomainDetailViewProps {
   domainKey: string
   onBack: () => void
+  onPreviewEntry?: (id: string) => void
 }
+
+const chipTone = (c: string, cs: string): CSSProperties => ({
+  ['--c' as string]: `var(${c})`,
+  ['--cs' as string]: `var(${cs})`,
+})
 
 const getMetricColor = (value: number): string => {
   if (value >= 0.7) return 'bg-k-ok'
@@ -23,36 +31,55 @@ const getMetricTextColor = (value: number): string => {
   return 'text-k-hot'
 }
 
-export default function DomainDetailView({ domainKey, onBack }: DomainDetailViewProps) {
+export default function DomainDetailView({ domainKey, onBack, onPreviewEntry }: DomainDetailViewProps) {
+  const { index, open } = useReader()
   const [domain, setDomain] = useState<DomainOverview | null>(null)
   const [loading, setLoading] = useState(true)
   const [searchQuery, setSearchQuery] = useState('')
-  const [selectedEntry, setSelectedEntry] = useState<DomainEntry | null>(null)
   const [sortKey, setSortKey] = useState<SortKey>('date')
   const [sortDir, setSortDir] = useState<SortDir>('desc')
 
+  const openEntry = useCallback((entryId: string) => {
+    if (onPreviewEntry) {
+      onPreviewEntry(entryId)
+      return
+    }
+    const knownPath = index[entryId]?.[1]
+    if (knownPath) {
+      open(knownPath)
+      return
+    }
+    get<EntryDetail>(`/entries/${encodeURIComponent(entryId)}`)
+      .then((entry) => {
+        if (entry?.relative_path) open(entry.relative_path)
+      })
+      .catch(() => {})
+  }, [index, open, onPreviewEntry])
+
   useEffect(() => {
+    let cancelled = false
+    const fetchDomainDetail = async () => {
+      try {
+        setLoading(true)
+        const response = await fetch('/api/domains/overview')
+        if (!response.ok) throw new Error('Failed to fetch domain')
+        const result = await response.json()
+        if (cancelled) return
+        const foundDomain = result.domains.find((d: DomainOverview) => d.key === domainKey)
+        setDomain(foundDomain || null)
+      } catch (err) {
+        console.error(err)
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
     fetchDomainDetail()
+    return () => { cancelled = true }
   }, [domainKey])
 
-  const fetchDomainDetail = async () => {
-    try {
-      setLoading(true)
-      const response = await fetch('/api/domains/overview')
-      if (!response.ok) throw new Error('Failed to fetch domain')
-      const result = await response.json()
-      const foundDomain = result.domains.find((d: DomainOverview) => d.key === domainKey)
-      setDomain(foundDomain || null)
-    } catch (err) {
-      console.error(err)
-    } finally {
-      setLoading(false)
-    }
-  }
-
   const sortedEntries = useMemo(() => {
-    const filtered = domain?.entries.filter(entry =>
-      entry.title.toLowerCase().includes(searchQuery.toLowerCase())
+    const filtered = domain?.entries.filter((entry) =>
+      entry.title.toLowerCase().includes(searchQuery.toLowerCase()),
     ) || []
 
     return [...filtered].sort((a, b) => {
@@ -74,7 +101,7 @@ export default function DomainDetailView({ domainKey, onBack }: DomainDetailView
 
   const toggleSort = (key: SortKey) => {
     if (sortKey === key) {
-      setSortDir(d => d === 'desc' ? 'asc' : 'desc')
+      setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))
     } else {
       setSortKey(key)
       setSortDir(key === 'title' ? 'asc' : 'desc')
@@ -82,24 +109,34 @@ export default function DomainDetailView({ domainKey, onBack }: DomainDetailView
   }
 
   const SortIcon = ({ k }: { k: SortKey }) => {
-    if (sortKey !== k) return <ArrowUpDown className="w-3 h-3 text-k-ink4" />
+    if (sortKey !== k) return <ArrowUpDown className="h-3 w-3 text-k-ink4" />
     return sortDir === 'desc'
-      ? <ArrowDown className="w-3 h-3 text-k-accent" />
-      : <ArrowUp className="w-3 h-3 text-k-accent" />
+      ? <ArrowDown className="h-3 w-3 text-k-accent" />
+      : <ArrowUp className="h-3 w-3 text-k-accent" />
   }
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <div className="text-k-ink3">加载中...</div>
+      <div className="mx-auto w-full max-w-[1180px] pb-16">
+        <button type="button" onClick={onBack} className={btn}>
+          <ArrowLeft className="h-4 w-4" />
+          返回主题总览
+        </button>
+        <p className="py-16 text-center text-[14.5px] text-k-ink4">读取中…</p>
       </div>
     )
   }
 
   if (!domain) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <div className="text-k-hot">域不存在</div>
+      <div className="mx-auto w-full max-w-[1180px] pb-16">
+        <button type="button" onClick={onBack} className={btn}>
+          <ArrowLeft className="h-4 w-4" />
+          返回主题总览
+        </button>
+        <div className="mt-6">
+          <Problem message="域不存在" />
+        </div>
       </div>
     )
   }
@@ -108,12 +145,12 @@ export default function DomainDetailView({ domainKey, onBack }: DomainDetailView
     { key: 'coverage', label: '覆盖率', value: domain.metrics.coverage },
     { key: 'depth_score', label: '深度', value: domain.metrics.depth_score },
     { key: 'freshness', label: '新鲜度', value: domain.metrics.freshness },
-    { key: 'avg_confidence', label: '置信度', value: domain.metrics.avg_confidence }
+    { key: 'avg_confidence', label: '置信度', value: domain.metrics.avg_confidence },
   ]
 
   const coveredSubDomains = new Set<string>()
-  domain.entries.forEach(entry => {
-    entry.domain.forEach(d => {
+  domain.entries.forEach((entry) => {
+    entry.domain.forEach((d) => {
       if (domain.sub_domains.includes(d)) {
         coveredSubDomains.add(d)
       }
@@ -121,40 +158,45 @@ export default function DomainDetailView({ domainKey, onBack }: DomainDetailView
   })
 
   return (
-    <div className="min-h-screen">
-      {/* Header */}
-      <div className="mb-6">
-        <button
-          onClick={onBack}
-          className="flex items-center gap-2 text-k-ink3 hover:text-k-ink2 transition-colors mb-4"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          <span className="text-sm">返回主题总览</span>
+    <div className="mx-auto w-full max-w-[1180px] pb-16">
+      {/* Back navigation */}
+      <div>
+        <button type="button" onClick={onBack} className={btn}>
+          <ArrowLeft className="h-4 w-4" />
+          返回主题总览
         </button>
+      </div>
 
-        <div className="flex items-center gap-4">
-          <span className="text-5xl">{domain.icon}</span>
-          <div>
-            <h1 className="text-3xl font-bold text-k-ink">{domain.label}</h1>
-            <p className="text-k-ink4 mt-1">
-              {domain.metrics.total_entries} 条目 · {domain.sub_domains.length} 子域
-            </p>
+      {/* Header */}
+      <div className="mt-5 flex flex-wrap items-center gap-4">
+        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-tile border border-k-line bg-k-surface text-2xl">
+          <span>{domain.icon}</span>
+        </div>
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+            <h1 className="text-[28px] font-[650] tracking-[0.01em] text-k-ink">{domain.label}</h1>
+            <span className="text-[14.5px] text-k-ink4">
+              <span className="k-num font-medium text-k-ink2">{domain.metrics.total_entries}</span> 条目
+              {' · '}
+              <span className="k-num font-medium text-k-ink2">{domain.sub_domains.length}</span> 个子域
+            </span>
           </div>
         </div>
       </div>
 
       {/* Metrics overview */}
-      <div className="mb-6 grid grid-cols-4 gap-4">
+      <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
         {metrics.map(({ key, label, value }) => (
-          <div key={key} className="bg-k-surface/40 backdrop-blur-sm rounded-xl border border-k-line/50 p-4">
-            <div className="text-sm text-k-ink4 mb-2">{label}</div>
-            <div className={`text-3xl font-bold ${getMetricTextColor(value)} mb-3`}>
+          <div key={key} className="k-card px-5 py-4">
+            <div className="text-[12.5px] text-k-ink4">{label}</div>
+            <div className={`k-num mt-1.5 text-[28px] font-bold leading-none ${getMetricTextColor(value)}`}>
               {(value * 100).toFixed(0)}
+              <span className="ml-0.5 text-[14px] font-medium text-k-ink4">%</span>
             </div>
-            <div className="h-2 bg-k-sunk rounded-full overflow-hidden">
+            <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-k-sunk">
               <div
-                className={`h-full ${getMetricColor(value)} transition-all duration-300`}
-                style={{ width: `${value * 100}%` }}
+                className={`h-full rounded-full transition-all duration-300 ${getMetricColor(value)}`}
+                style={{ width: `${Math.min(100, Math.max(0, value * 100))}%` }}
               />
             </div>
           </div>
@@ -163,123 +205,125 @@ export default function DomainDetailView({ domainKey, onBack }: DomainDetailView
 
       {/* Sub-domains */}
       {domain.sub_domains.length > 0 && (
-        <div className="mb-6 bg-k-surface/40 backdrop-blur-sm rounded-xl border border-k-line/50 p-5">
-          <h2 className="text-sm font-medium text-k-ink3 mb-3">子域覆盖</h2>
-          <div className="flex flex-wrap gap-2">
-            {domain.sub_domains.map(subDomain => {
-              const isCovered = coveredSubDomains.has(subDomain)
-              return (
-                <span
-                  key={subDomain}
-                  className={`px-3 py-1.5 text-sm rounded-lg transition-colors ${
-                    isCovered
-                      ? 'bg-k-accent/20 text-k-accent border border-k-accent/30'
-                      : 'bg-k-sunk/50 text-k-ink4 border border-k-line-strong/50'
-                  }`}
-                >
-                  {subDomain}
-                </span>
-              )
-            })}
+        <Section
+          title="子域覆盖"
+          aside={
+            <span className="k-num">
+              {coveredSubDomains.size} / {domain.sub_domains.length} 已覆盖
+            </span>
+          }
+          className="mt-8"
+        >
+          <div className="k-card px-5 py-4">
+            <div className="flex flex-wrap gap-2">
+              {domain.sub_domains.map((subDomain) => {
+                const isCovered = coveredSubDomains.has(subDomain)
+                return (
+                  <span
+                    key={subDomain}
+                    className={`k-chip ${isCovered ? '' : 'plain'}`}
+                    style={
+                      isCovered
+                        ? chipTone('--k-accent', '--k-accent-soft')
+                        : chipTone('--k-ink-4', '--k-sunk')
+                    }
+                  >
+                    {subDomain}
+                  </span>
+                )
+              })}
+            </div>
           </div>
-        </div>
+        </Section>
       )}
 
-      {/* Search */}
-      <div className="mb-4 relative">
-        <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-k-ink4" />
-        <input
-          type="text"
-          placeholder="搜索条目..."
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          className="w-full pl-10 pr-4 py-2.5 border border-k-line/50 rounded-lg bg-k-surface/40 backdrop-blur-sm text-k-ink placeholder-k-ink4 focus:ring-2 focus:ring-k-accent/50 focus:border-k-accent/50 transition-all"
-        />
-      </div>
+      {/* Entries section */}
+      <Section
+        title="条目列表"
+        aside={<span className="k-num">{sortedEntries.length} 条</span>}
+        className="mt-8"
+      >
+        {/* Search & sort controls */}
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <label className="k-search min-w-0 flex-1 basis-[240px] sm:max-w-[360px]">
+            <Search className="h-4 w-4 shrink-0" />
+            <input
+              type="text"
+              placeholder="搜索条目..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              aria-label="搜索条目"
+            />
+          </label>
 
-      {/* Entries list */}
-      <div className="bg-k-surface/40 backdrop-blur-sm rounded-xl border border-k-line/50 overflow-hidden">
-        <div className="p-4 border-b border-k-line/50 flex items-center justify-between">
-          <h2 className="text-sm font-medium text-k-ink3">
-            条目列表 ({sortedEntries.length})
-          </h2>
-          <div className="flex items-center gap-1">
+          <div className="k-seg ml-auto" role="group" aria-label="排序方式">
             <button
+              type="button"
+              aria-pressed={sortKey === 'date'}
               onClick={() => toggleSort('date')}
-              className={`flex items-center gap-1 px-2.5 py-1 text-xs rounded-md transition-colors ${
-                sortKey === 'date' ? 'bg-k-accent/15 text-k-accent' : 'text-k-ink4 hover:text-k-ink2 hover:bg-k-sunk/50'
-              }`}
+              className="inline-flex items-center gap-1 !px-3 !py-1.5 !text-[13px]"
             >
               日期 <SortIcon k="date" />
             </button>
             <button
+              type="button"
+              aria-pressed={sortKey === 'confidence'}
               onClick={() => toggleSort('confidence')}
-              className={`flex items-center gap-1 px-2.5 py-1 text-xs rounded-md transition-colors ${
-                sortKey === 'confidence' ? 'bg-k-accent/15 text-k-accent' : 'text-k-ink4 hover:text-k-ink2 hover:bg-k-sunk/50'
-              }`}
+              className="inline-flex items-center gap-1 !px-3 !py-1.5 !text-[13px]"
             >
               置信度 <SortIcon k="confidence" />
             </button>
             <button
+              type="button"
+              aria-pressed={sortKey === 'title'}
               onClick={() => toggleSort('title')}
-              className={`flex items-center gap-1 px-2.5 py-1 text-xs rounded-md transition-colors ${
-                sortKey === 'title' ? 'bg-k-accent/15 text-k-accent' : 'text-k-ink4 hover:text-k-ink2 hover:bg-k-sunk/50'
-              }`}
+              className="inline-flex items-center gap-1 !px-3 !py-1.5 !text-[13px]"
             >
               名称 <SortIcon k="title" />
             </button>
           </div>
         </div>
-        <div className="divide-y divide-k-line/50">
+
+        {/* Entries list */}
+        <div className="k-card divide-y divide-k-line-soft overflow-hidden">
           {sortedEntries.length === 0 ? (
-            <div className="p-8 text-center text-k-ink4">
+            <div className="px-6 py-12 text-center text-[14.5px] text-k-ink4">
               {searchQuery ? '未找到匹配的条目' : '暂无条目'}
             </div>
           ) : (
-            sortedEntries.map(entry => (
+            sortedEntries.map((entry) => (
               <button
                 key={entry.id}
-                onClick={() => setSelectedEntry(entry)}
-                className="w-full text-left px-5 py-3.5 hover:bg-k-sunk/30 transition-colors group"
+                type="button"
+                onClick={() => openEntry(entry.id)}
+                className="group flex w-full flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-3.5 text-left transition-colors hover:bg-k-sunk"
               >
-                <div className="flex items-center justify-between gap-4">
-                  <div className="flex-1 min-w-0">
-                    <span className="text-sm text-k-ink group-hover:text-k-ink">
-                      {entry.title}
+                <span className="min-w-0 flex-1 basis-[220px] truncate text-[14.5px] font-medium text-k-ink transition-colors group-hover:text-k-accent">
+                  {entry.title}
+                </span>
+                <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+                  {entry.created && (
+                    <span className="k-mono text-[12px] text-k-ink4">{entry.created}</span>
+                  )}
+                  <span className="k-chip plain" style={chipTone('--k-ink-3', '--k-sunk')}>
+                    {entry.type}
+                  </span>
+                  <span className="k-chip plain" style={chipTone('--k-ink-4', '--k-line-soft')}>
+                    {entry.depth}
+                  </span>
+                  {entry.confidence !== null && (
+                    <span
+                      className={`k-num w-11 text-right text-[13.5px] font-semibold ${getMetricTextColor(entry.confidence)}`}
+                    >
+                      {(entry.confidence * 100).toFixed(0)}%
                     </span>
-                  </div>
-                  <div className="flex items-center gap-3 flex-shrink-0">
-                    {entry.created && (
-                      <span className="text-xs text-k-ink4 font-mono tabular-nums">
-                        {entry.created}
-                      </span>
-                    )}
-                    <span className="text-xs px-2 py-0.5 rounded-md bg-k-sunk/50 text-k-ink3 border border-k-line-strong/50">
-                      {entry.type}
-                    </span>
-                    <span className="text-xs px-2 py-0.5 rounded-md bg-k-sunk/50 text-k-ink4 border border-k-line-strong/50">
-                      {entry.depth}
-                    </span>
-                    {entry.confidence !== null && (
-                      <span className={`text-sm font-medium tabular-nums w-10 text-right ${getMetricTextColor(entry.confidence)}`}>
-                        {(entry.confidence * 100).toFixed(0)}%
-                      </span>
-                    )}
-                  </div>
+                  )}
                 </div>
               </button>
             ))
           )}
         </div>
-      </div>
-
-      {/* Entry preview modal */}
-      {selectedEntry && (
-        <EntryPreview
-          entryId={selectedEntry.id}
-          onClose={() => setSelectedEntry(null)}
-        />
-      )}
+      </Section>
     </div>
   )
 }

@@ -1,12 +1,146 @@
-import { useState, useEffect } from 'react'
-import { Search, Filter, BarChart2 } from 'lucide-react'
-import DomainCard from '../components/DomainCard'
+import { useState, useEffect, type CSSProperties } from 'react'
+import { Search } from 'lucide-react'
 import DomainDetailView from './DomainDetailView'
+import { Problem } from '../components/k/HubBits'
 import type { DomainsOverviewResponse, DomainOverview } from '../types'
 
 type SortBy = 'entries' | 'score'
 
-export default function TopicExplorerView() {
+interface Props {
+  onPreviewEntry?: (id: string) => void
+}
+
+const chipTone = (c: string, cs: string): CSSProperties => ({
+  ['--c' as string]: `var(${c})`,
+  ['--cs' as string]: `var(${cs})`,
+})
+
+const scoreToneVar = (value: number): string => {
+  if (value >= 0.7) return 'var(--k-ok)'
+  if (value >= 0.4) return 'var(--k-amber-ink)'
+  return 'var(--k-hot)'
+}
+
+const scoreBarClass = (value: number): string => {
+  if (value >= 0.7) return 'bg-k-ok'
+  if (value >= 0.4) return 'bg-k-amber'
+  return 'bg-k-hot'
+}
+
+function DomainTile({ domain, onClick }: { domain: DomainOverview; onClick: () => void }) {
+  const metrics = [
+    { key: 'coverage', label: '覆盖率', value: domain.metrics.coverage },
+    { key: 'depth_score', label: '深度', value: domain.metrics.depth_score },
+    { key: 'freshness', label: '新鲜度', value: domain.metrics.freshness },
+    { key: 'avg_confidence', label: '置信度', value: domain.metrics.avg_confidence },
+  ]
+
+  const overallScore = metrics.reduce((sum, m) => sum + m.value, 0) / metrics.length
+  const radius = 21
+  const circumference = 2 * Math.PI * radius
+  const strokeDashoffset = circumference - overallScore * circumference
+  const scoreColor = scoreToneVar(overallScore)
+
+  const visibleSubDomains = domain.sub_domains.slice(0, 4)
+  const remainingCount = domain.sub_domains.length - visibleSubDomains.length
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="k-card k-card-hover group flex w-full flex-col p-5 text-left"
+    >
+      <div className="flex items-start justify-between gap-4">
+        {/* Left: icon, label, sub-domains */}
+        <div className="flex min-w-0 gap-3.5">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-tile border border-k-line bg-k-sunk text-2xl">
+            <span>{domain.icon}</span>
+          </div>
+          <div className="min-w-0">
+            <h2 className="truncate text-[16.5px] font-[650] text-k-ink transition-colors group-hover:text-k-accent">
+              {domain.label}
+            </h2>
+            <p className="mt-0.5 text-[12.5px] text-k-ink4">
+              <span className="k-num font-medium text-k-ink2">{domain.metrics.total_entries}</span> 条目
+              {' · '}
+              <span className="k-num font-medium text-k-ink2">{domain.sub_domains.length}</span> 个子域
+            </p>
+
+            {domain.sub_domains.length > 0 && (
+              <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                {visibleSubDomains.map((subDomain) => (
+                  <span
+                    key={subDomain}
+                    className="k-chip plain"
+                    style={chipTone('--k-ink-3', '--k-sunk')}
+                  >
+                    {subDomain}
+                  </span>
+                ))}
+                {remainingCount > 0 && (
+                  <span className="k-num text-[11.5px] text-k-ink4">+{remainingCount}</span>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Right: circular score ring */}
+        <div className="relative flex h-[54px] w-[54px] shrink-0 items-center justify-center">
+          <svg className="h-[54px] w-[54px] -rotate-90" viewBox="0 0 54 54" aria-hidden="true">
+            <circle
+              cx="27"
+              cy="27"
+              r={radius}
+              stroke="var(--k-line-soft)"
+              strokeWidth="4"
+              fill="transparent"
+            />
+            <circle
+              cx="27"
+              cy="27"
+              r={radius}
+              stroke={scoreColor}
+              strokeWidth="4"
+              fill="transparent"
+              strokeDasharray={circumference}
+              strokeDashoffset={strokeDashoffset}
+              strokeLinecap="round"
+            />
+          </svg>
+          <span
+            className="k-num absolute text-[13.5px] font-bold leading-none"
+            style={{ color: scoreColor }}
+          >
+            {(overallScore * 100).toFixed(0)}
+          </span>
+        </div>
+      </div>
+
+      {/* Bottom: 4-metric mini bars */}
+      <div className="mt-5 grid grid-cols-2 gap-x-4 gap-y-2.5 border-t border-k-line-soft pt-4 sm:grid-cols-4">
+        {metrics.map(({ key, label, value }) => (
+          <div key={key} className="flex flex-col gap-1">
+            <div className="flex items-baseline justify-between gap-1">
+              <span className="text-[11.5px] text-k-ink4">{label}</span>
+              <span className="k-num text-[12px] font-medium" style={{ color: scoreToneVar(value) }}>
+                {(value * 100).toFixed(0)}
+              </span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-k-sunk">
+              <div
+                className={`h-full rounded-full ${scoreBarClass(value)}`}
+                style={{ width: `${Math.min(100, Math.max(0, value * 100))}%` }}
+              />
+            </div>
+          </div>
+        ))}
+      </div>
+    </button>
+  )
+}
+
+export default function TopicExplorerView({ onPreviewEntry }: Props) {
   const [data, setData] = useState<DomainsOverviewResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -38,16 +172,15 @@ export default function TopicExplorerView() {
   }
 
   const filteredAndSortedDomains = data?.domains
-    .filter(domain =>
+    .filter((domain) =>
       domain.label.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      domain.key.toLowerCase().includes(searchQuery.toLowerCase())
+      domain.key.toLowerCase().includes(searchQuery.toLowerCase()),
     )
     .sort((a, b) => {
       if (sortBy === 'entries') {
         return b.metrics.total_entries - a.metrics.total_entries
-      } else {
-        return calculateOverallScore(b) - calculateOverallScore(a)
       }
+      return calculateOverallScore(b) - calculateOverallScore(a)
     }) || []
 
   const totalDomains = data?.domains.length || 0
@@ -62,112 +195,105 @@ export default function TopicExplorerView() {
       <DomainDetailView
         domainKey={selectedDomain}
         onBack={() => setSelectedDomain(null)}
+        onPreviewEntry={onPreviewEntry}
       />
     )
   }
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <div className="text-k-ink3">加载中...</div>
+      <div className="mx-auto w-full max-w-[1180px] pb-16">
+        <div className="flex flex-wrap items-baseline gap-x-4 gap-y-2">
+          <h1 className="text-[28px] font-[650] tracking-[0.01em] text-k-ink">主题总览</h1>
+          <span className="text-[15px] text-k-ink3">按技术域浏览核心知识与结构健康度</span>
+        </div>
+        <p className="py-16 text-center text-[14.5px] text-k-ink4">读取中…</p>
       </div>
     )
   }
 
   if (error) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <div className="text-k-hot">错误: {error}</div>
+      <div className="mx-auto w-full max-w-[1180px] pb-16">
+        <h1 className="text-[28px] font-[650] tracking-[0.01em] text-k-ink">主题总览</h1>
+        <div className="mt-6">
+          <Problem message={`读取主题总览失败：${error}`} />
+        </div>
       </div>
     )
   }
 
   return (
-    <div className="animate-in fade-in duration-500 pb-10">
-      {/* Hero Banner */}
-      <div className="relative overflow-hidden rounded-2xl border border-k-line/60 bg-k-surface/20 mb-8">
-        {/* Decorative background */}
-        <div className="absolute inset-0 bg-[linear-gradient(to_right,#18181b_1px,transparent_1px),linear-gradient(to_bottom,#18181b_1px,transparent_1px)] bg-[size:4rem_4rem] opacity-[0.03]"></div>
-        <div className="absolute -top-24 -right-24 w-96 h-96 bg-k-accent/10 rounded-full blur-3xl pointer-events-none"></div>
+    <div className="mx-auto w-full max-w-[1180px] pb-16">
+      {/* Header */}
+      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-2">
+        <h1 className="text-[28px] font-[650] tracking-[0.01em] text-k-ink">主题总览</h1>
+        <span className="text-[15px] text-k-ink3">按技术域查看知识覆盖、深度、新鲜度与置信度</span>
+      </div>
 
-        <div className="relative p-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
-          <div>
-            <h1 className="text-2xl font-semibold text-k-ink tracking-tight mb-2">
-              全域知识大盘
-            </h1>
-            <p className="text-sm text-k-ink3 max-w-md">
-              监控你的知识图谱健康状态。系统已基于 Weaviate 和 SurrealDB 完成最新一次索引同步。
-            </p>
-          </div>
-
-          <div className="flex gap-8 md:gap-12">
-            <div className="flex flex-col">
-              <span className="text-xs font-medium text-k-ink4 uppercase tracking-wider mb-1">
-                Knowledge Domains
-              </span>
-              <span className="text-4xl font-light text-k-ink">{totalDomains}</span>
-            </div>
-            <div className="flex flex-col">
-              <span className="text-xs font-medium text-k-ink4 uppercase tracking-wider mb-1">
-                Total Nodes
-              </span>
-              <span className="text-4xl font-light text-k-ink">{totalEntries}</span>
-            </div>
-            <div className="flex flex-col">
-              <span className="text-xs font-medium text-k-ink4 uppercase tracking-wider mb-1">
-                Avg Score
-              </span>
-              <span className="text-4xl font-light text-k-ok flex items-baseline gap-1">
-                {(avgScore * 100).toFixed(0)}
-                <span className="text-lg text-k-ok/50">%</span>
-              </span>
-            </div>
-          </div>
-        </div>
+      {/* Summary stat strip */}
+      <div className="mt-5 flex flex-wrap items-baseline gap-x-8 gap-y-3 border-y border-k-line-strong py-3">
+        <span className="inline-flex items-baseline gap-1.5">
+          <span className="k-num text-[23px] font-bold leading-none tracking-[-0.02em] text-k-ink">
+            {totalDomains}
+          </span>
+          <span className="text-[12.5px] text-k-ink4">个知识域</span>
+        </span>
+        <span className="inline-flex items-baseline gap-1.5">
+          <span className="k-num text-[23px] font-bold leading-none tracking-[-0.02em] text-k-ink">
+            {totalEntries}
+          </span>
+          <span className="text-[12.5px] text-k-ink4">条知识条目</span>
+        </span>
+        <span className="inline-flex items-baseline gap-1.5">
+          <span
+            className="k-num text-[23px] font-bold leading-none tracking-[-0.02em]"
+            style={{ color: scoreToneVar(avgScore) }}
+          >
+            {(avgScore * 100).toFixed(0)}%
+          </span>
+          <span className="text-[12.5px] text-k-ink4">平均综合得分</span>
+        </span>
       </div>
 
       {/* Control bar */}
-      <div className="flex flex-col sm:flex-row gap-4 mb-6 items-center justify-between">
-        <div className="relative w-full sm:max-w-xs">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-k-ink4" />
+      <div className="mt-5 flex flex-wrap items-center gap-3">
+        <label className="k-search min-w-0 flex-1 basis-[240px] sm:max-w-[340px]">
+          <Search className="h-4 w-4 shrink-0" />
           <input
             type="text"
             placeholder="检索知识域..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full bg-k-surface/50 border border-k-line rounded-xl pl-9 pr-4 py-2 text-sm text-k-ink focus:outline-none focus:border-k-accent/50 focus:bg-k-surface transition-all placeholder:text-k-ink4"
+            aria-label="检索知识域"
           />
-        </div>
+        </label>
 
-        <div className="flex items-center gap-2">
-          <button className="px-3 py-2 text-xs font-medium text-k-ink3 hover:text-k-ink bg-k-surface/50 border border-k-line rounded-lg flex items-center gap-2 transition-colors">
-            <Filter className="w-3.5 h-3.5" /> 筛选条件
+        <div className="k-seg ml-auto" role="group" aria-label="排序方式">
+          <button type="button" aria-pressed={sortBy === 'score'} onClick={() => setSortBy('score')}>
+            按综合得分
           </button>
-          <button
-            onClick={() => setSortBy(sortBy === 'score' ? 'entries' : 'score')}
-            className="px-3 py-2 text-xs font-medium text-k-ink3 hover:text-k-ink bg-k-surface/50 border border-k-line rounded-lg flex items-center gap-2 transition-colors"
-          >
-            <BarChart2 className="w-3.5 h-3.5" />
-            排序: {sortBy === 'score' ? '综合得分' : '条目数量'}
+          <button type="button" aria-pressed={sortBy === 'entries'} onClick={() => setSortBy('entries')}>
+            按条目数量
           </button>
         </div>
       </div>
 
       {/* Domain cards grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        {filteredAndSortedDomains.map(domain => (
-          <DomainCard
-            key={domain.key}
-            domain={domain}
-            onClick={() => setSelectedDomain(domain.key)}
-          />
-        ))}
-      </div>
-
-      {filteredAndSortedDomains.length === 0 && (
-        <div className="text-center py-16 text-k-ink4">
-          未找到匹配的领域
+      {filteredAndSortedDomains.length > 0 ? (
+        <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {filteredAndSortedDomains.map((domain) => (
+            <DomainTile
+              key={domain.key}
+              domain={domain}
+              onClick={() => setSelectedDomain(domain.key)}
+            />
+          ))}
         </div>
+      ) : (
+        <p className="k-card mt-6 px-6 py-12 text-center text-[14.5px] text-k-ink4">
+          未找到匹配的领域
+        </p>
       )}
     </div>
   )

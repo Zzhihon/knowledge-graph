@@ -284,7 +284,7 @@ export default function OverviewView({ onNavigate }: { onNavigate: Nav }) {
   const d = new Date()
   return (
     <div className="mx-auto w-full max-w-[1180px] pb-16">
-      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 pr-0 md:pr-28">
+      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
         <h1 className="text-[28px] font-[650] tracking-[0.01em] text-k-ink">总览</h1>
         <span className="text-[15px] text-k-ink3">{d.getMonth() + 1}月{d.getDate()}日 星期{'日一二三四五六'[d.getDay()]}</span>
         <span className="inline-flex items-center gap-2 text-[13px] text-k-ink4" title={error || undefined}>
