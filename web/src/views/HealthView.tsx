@@ -213,7 +213,7 @@ export default function HealthView({ onPreviewEntry }: Props) {
                     <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[12px] text-k-ink4">
                       <span className="k-mono">{item.id}</span>
                       {item.domain && (
-                        <span className="k-chip plain" style={chipTone('--k-ink-3', '--k-sunk')}>
+                        <span className="k-chip plain" style={chipVars('--k-ink-3', '--k-sunk')}>
                           {item.domain}
                         </span>
                       )}

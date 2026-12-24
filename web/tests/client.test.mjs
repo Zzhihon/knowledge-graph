@@ -120,7 +120,7 @@ test('requestJson throws ApiError when a 200 OK response contains invalid non-JS
     },
   )
 
-  globalThis.fetch = async () => new Response('', { status: 204 })
+  globalThis.fetch = async () => new Response(null, { status: 204 })
   assert.equal(await requestJson('/empty'), null)
 })
 
