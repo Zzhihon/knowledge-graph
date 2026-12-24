@@ -14,29 +14,41 @@ those modules' functions directly, never over HTTP. A block whose module is not 
 from __future__ import annotations
 
 import re
-import statistics
 import time
 from datetime import datetime
 from pathlib import Path  # noqa: TC003 - FastAPI resolves the annotations at runtime
 from typing import TYPE_CHECKING, Annotated, Any
 
-import yaml
 from fastapi import APIRouter, Depends
 
 from agents.api_routes.hub import get_client
 from agents.api_routes.plane import plane_db_path
 from agents.autoloop import HubClient, HubError
 from agents.local_guard import require_local
+from kg.plane.queries import (
+    DAY,
+    DEFAULT_PERIOD,
+    INDEX_MAX_AGE,
+    MIN_PERIOD,
+    STALE_PERIODS,
+    WORDS,
+    _unix,
+    availability,
+    group_status,
+    health_pill,
+    index_pill,
+    index_pill_safe,
+    infer_period,
+    is_stale,
+    plane_health,
+    query_projects,
+    read_index,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
 
 router = APIRouter(prefix="/overview", tags=["overview"], dependencies=[Depends(require_local)])
-
-DAY = 86400
-DEFAULT_PERIOD = 300  # an unknown collector is assumed to run every 5 minutes
-MIN_PERIOD = 60
-STALE_PERIODS = 2
 
 # ── Ranking what needs you ──────────────────────────────────────────────────────────────────────
 
@@ -77,191 +89,6 @@ def attention_items(cards: Iterable[Mapping[str, Any]], incidents: Iterable[Mapp
         })
     items.sort(key=lambda x: (URGENCY[x["urgency"]], x["ts"], str(x["id"])))
     return items
-
-
-def _unix(value: Any) -> int:
-    if isinstance(value, (int, float)):
-        return int(value)
-    if isinstance(value, str) and value:
-        try:
-            return int(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp())
-        except ValueError:
-            return 0
-    return 0
-
-
-# ── Health pills ────────────────────────────────────────────────────────────────────────────────
-
-WORDS = {"up": "正常", "down": "异常", "asleep": "休眠", "unknown": "未知", "stale": "过期"}
-
-
-def group_status(statuses: Iterable[str | None]) -> str:
-    """Latest statuses of a group → up / down / asleep / unknown for one pill.
-
-    Any down or degraded member makes the pill 异常; all asleep is 休眠; otherwise any up is 正常.
-    """
-    seen = [s or "unknown" for s in statuses]
-    if any(s in ("down", "degraded") for s in seen):
-        return "down"
-    if seen and all(s == "asleep" for s in seen):
-        return "asleep"
-    if any(s == "up" for s in seen):
-        return "up"
-    return "unknown"
-
-
-def availability(signals: Iterable[Any]) -> float | None:
-    """Share of up readings among readings that say up or not (asleep / unknown don't count).
-
-    Hourly rollups count as `samples` readings. None when nothing in the window says either way.
-    """
-    up = total = 0
-    for s in signals:
-        weight = max(int(getattr(s, "samples", 0) or 0), 1)
-        if s.status == "up":
-            up += weight
-            total += weight
-        elif s.status in ("down", "degraded"):
-            total += weight
-    return round(up / total, 4) if total else None
-
-
-def infer_period(timestamps: Iterable[int], default: int = DEFAULT_PERIOD) -> int:
-    """How often a collector reports: the median gap between its distinct report times."""
-    ts = sorted(set(int(t) for t in timestamps))
-    gaps = [b - a for a, b in zip(ts, ts[1:], strict=False) if b > a]
-    if not gaps:
-        return default
-    return max(int(statistics.median(gaps)), MIN_PERIOD)
-
-
-def is_stale(last: int | None, period: int, now: int) -> bool:
-    """True when the collector has missed more than two reports (or never reported)."""
-    if not last:
-        return True
-    return now - last > STALE_PERIODS * period
-
-
-def health_pill(pid: str, label: str, resources: list[Mapping[str, Any]],
-                signals: Mapping[str, list[Any]], now: int, *,
-                planned: int | None = None) -> dict[str, Any]:
-    """One pill from a group of resources and their last 24 hours of signals."""
-    pill: dict[str, Any] = {"id": pid, "label": label, "count": len(resources)}
-    if not resources:
-        if planned:
-            return {**pill, "status": "planned", "issue": planned, "text": f"规划中 #{planned}"}
-        return {**pill, "status": "unknown", "text": "未知", "reason": "还没有采集数据"}
-    status = group_status(r.get("status") for r in resources)
-    bad = [r["name"] or r["id"] for r in resources if r.get("status") in ("down", "degraded")]
-    flat = [s for r in resources for s in signals.get(r["id"], [])]
-    last = max((int(r.get("status_ts") or r.get("last_seen") or 0) for r in resources), default=0)
-    period = infer_period(s.ts for s in flat)
-    return {
-        **pill, "status": status, "text": WORDS[status], "down": bad[:5],
-        "availability": availability(flat), "last": last or None, "period": period,
-        "stale": is_stale(last, period, now),
-    }
-
-
-def _matches(rid: str, patterns: list[str]) -> bool:
-    return any(rid == p or rid.startswith(p) for p in patterns)
-
-
-def _plane_config(vault: Path) -> dict[str, Any]:
-    file = vault / ".kg" / "plane" / "config.yaml"
-    if not file.exists():
-        return {}
-    raw = yaml.safe_load(file.read_text(encoding="utf-8")) or {}
-    return raw.get("overview") or {}
-
-
-def plane_health(db: Path, vault: Path, now: int) -> list[dict[str, Any]]:
-    """Egress, key local services and the index. The first two come from the state store."""
-    from kg.plane.store import connect_readonly, list_resources, list_signals
-
-    cfg = _plane_config(vault)
-    key = [str(p) for p in cfg.get("key_services") or []]
-    conn = connect_readonly(db if db.exists() else ":memory:")
-    try:
-        egress = list_resources(conn, kind="egress")
-        services = list_resources(conn, kind="service")
-        if key:
-            services = [r for r in services if _matches(r["id"], key)]
-        out = []
-        for pid, label, res in (("egress", "出口", egress), ("services", "本地服务", services)):
-            sig = {r["id"]: list_signals(conn, r["id"], since=now - DAY) for r in res}
-            out.append(health_pill(pid, label, res, sig, now))
-    finally:
-        conn.close()
-    out.append(index_pill_safe(vault, now))
-    return out
-
-
-# ── The index pill (#7 index files, #9 stale mark) ──────────────────────────────────────────────
-
-INDEX_MAX_AGE = 2 * DAY  # the index is updated nightly; two days without a success is 过期
-
-
-def index_pill(status: Mapping[str, Any], mark: Mapping[str, Any], pending: int | None,
-               missing: str | None, now: int) -> dict[str, Any]:
-    """正常 / 异常 / 过期 for the search index.
-
-    `status` is `.kg/index/status.json` as the index writes it (ok, last_success, error),
-    `mark` the #9 stale mark in the same file (stale, since, reason), `pending` the number of
-    files that changed since the last build, `missing` why there is no index at all.
-
-    异常: no index, or the last attempt failed. 过期: marked stale by an incident and not rebuilt
-    successfully since, or no success for two days. Otherwise 正常, even with files pending:
-    they wait for the next nightly update.
-    """
-    pill: dict[str, Any] = {"id": "index", "label": "索引", "availability": None,
-                            "stale": False, "pending": pending}
-    last = _unix(status.get("last_success")) or None
-    pill["last"] = last
-    error = status.get("error") if isinstance(status.get("error"), dict) else None
-    if missing:
-        return {**pill, "status": "down", "text": WORDS["down"], "reason": missing}
-    if status.get("ok") is False:
-        why = (error or {}).get("message") or "上次建索引失败"
-        return {**pill, "status": "down", "text": WORDS["down"], "reason": str(why)[:200]}
-    since = int(mark.get("since") or 0)
-    if mark.get("stale") and (last is None or last < since):
-        return {**pill, "status": "stale", "text": WORDS["stale"],
-                "reason": str(mark.get("reason") or "事故把索引标成过期")[:200]}
-    if last is None:
-        return {**pill, "status": "unknown", "text": WORDS["unknown"],
-                "reason": "还没有成功建过索引的记录"}
-    if now - last > INDEX_MAX_AGE:
-        return {**pill, "status": "stale", "text": WORDS["stale"],
-                "reason": f"{(now - last) // DAY} 天没有成功更新"}
-    return {**pill, "status": "up", "text": WORDS["up"]}
-
-
-def read_index(vault: Path) -> tuple[dict[str, Any], dict[str, Any], int | None, str | None]:
-    """What `kg index status --json` reads: status.json, the stale mark and the pending files."""
-    from kg.plane.heal.index_status import read_index_status
-    from kg.retrieval.errors import RetrievalError
-    from kg.retrieval.index import Index
-
-    index = Index(vault)
-    status = index.status()
-    mark = read_index_status(vault).__dict__
-    try:
-        pending: int | None = index.pending().count
-        missing = None
-    except RetrievalError as exc:
-        pending, missing = None, str(exc)
-    return status, mark, pending, missing
-
-
-def index_pill_safe(vault: Path, now: int) -> dict[str, Any]:
-    """The index pill; a broken status file turns only this pill red, not the health strip."""
-    try:
-        return index_pill(*read_index(vault), now)
-    except Exception as exc:
-        return {"id": "index", "label": "索引", "availability": None, "stale": False,
-                "status": "down", "text": WORDS["down"],
-                "reason": f"读不了索引状态：{type(exc).__name__}: {exc}"[:400]}
 
 
 def hub_pill(state: Mapping[str, Any] | None, error: str | None) -> dict[str, Any]:
@@ -405,9 +232,7 @@ def recent_artifacts(listing: Mapping[str, Any], now: int,
 
 
 def read_board(db: Path) -> dict[str, Any]:
-    from agents.api_routes.sessions import get_projects
-
-    return get_projects(db)
+    return query_projects(db)
 
 
 def read_artifacts(db: Path, vault: Path) -> dict[str, Any]:

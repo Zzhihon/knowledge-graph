@@ -55,6 +55,13 @@ class Change:
 
 
 _RULES: dict[str, Rule] = {}
+_LOADERS: list[Callable[[], None]] = []
+
+
+def register_loader(loader: Callable[[], None]) -> None:
+    """Register a rule-discovery callback (avoids a rules -> collectors import cycle)."""
+    if loader not in _LOADERS:
+        _LOADERS.append(loader)
 
 
 def _origin(fn: RuleFn) -> tuple[str, str]:
@@ -78,9 +85,8 @@ def rule(kind: str, name: str, *, window: int) -> Callable[[RuleFn], RuleFn]:
 
 
 def _ensure_loaded() -> None:
-    from kg.plane.collectors import load_all
-
-    load_all()
+    for loader in list(_LOADERS):
+        loader()
 
 
 def rules_for(kind: str) -> list[Rule]:

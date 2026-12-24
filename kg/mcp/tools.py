@@ -11,9 +11,9 @@ The data comes from the same functions the board uses, so an agent and kg-web ag
 |---------------------|------------------------------------------------------------------------|
 | search_knowledge    | `kg.retrieval` (#7): BM25 + vectors fused by RRF, local rerank optional |
 | get_entry           | the entry file in the vault                                            |
-| project_status      | `agents.api_routes.sessions.get_projects` (`/api/plane/projects`, #5)   |
-| recent_sessions     | `agents.api_routes.sessions.get_sessions` (`/api/plane/sessions`)       |
-| plane_health        | `agents.api_routes.overview.plane_health` + open incidents + index      |
+| project_status      | `kg.plane.queries.query_projects` (`/api/plane/projects`, #5)          |
+| recent_sessions     | `kg.plane.queries.query_sessions` (`/api/plane/sessions`)              |
+| plane_health        | `kg.plane.queries.plane_health` + open incidents + index               |
 | find_artifact       | the index's artifact table (#6), else artifact resources + local text   |
 | similar_incidents   | incidents in the state store (#9), their retro entries, debug entries   |
 """
@@ -321,9 +321,9 @@ def _store_note(plane: Plane, fresh: dict[str, Any]) -> str | None:
 
 
 def project_status(plane: Plane, project: str) -> dict[str, Any]:
-    from agents.api_routes.sessions import get_projects, get_sessions
+    from kg.plane.queries import query_projects, query_sessions
 
-    board = get_projects(plane.db)
+    board = query_projects(plane.db)
     items = board["items"]
     note = _store_note(plane, board)
     found = _match_project(project, items)
@@ -343,7 +343,7 @@ def project_status(plane: Plane, project: str) -> dict[str, Any]:
                 out["warning"] = note
         return out
     name = found["name"]
-    sessions = get_sessions(plane.db, project=name, state=None, limit=2000)["items"]
+    sessions = query_sessions(plane.db, project=name, state=None, limit=2000)["items"]
     live = [s for s in sessions if s.get("state") in ("working", "waiting")]
     conclusion = found.get("last_conclusion") or None
     orca = found.get("orca")
@@ -373,22 +373,22 @@ def project_status(plane: Plane, project: str) -> dict[str, Any]:
 
 def recent_sessions(plane: Plane, project: str | None = None, hours: float = 24,
                     limit: int = 20) -> dict[str, Any]:
-    from agents.api_routes.sessions import get_projects, get_sessions
+    from kg.plane.queries import query_projects, query_sessions
 
     hours = max(0.1, min(float(hours or 24), 24 * 7))
     limit = max(1, min(int(limit or 20), 100))
     name = None
     out: dict[str, Any] = {"project": project, "hours": hours}
     if project:
-        found = _match_project(project, get_projects(plane.db)["items"])
+        found = _match_project(project, query_projects(plane.db)["items"])
         if found is None:
-            data = get_sessions(plane.db, project=None, state=None, limit=2000)
+            data = query_sessions(plane.db, project=None, state=None, limit=2000)
             out["error"] = _err("project_not_found", f"看板里没有项目 {project}",
                                 "不带 project 查全部，或换个名字")
             out["known_projects"] = sorted({s.get("project") for s in data["items"]} - {None})
             return out
         name = found["name"]
-    data = get_sessions(plane.db, project=name, state=None, limit=2000)
+    data = query_sessions(plane.db, project=name, state=None, limit=2000)
     since = plane.clock() - hours * 3600
     items = [s for s in data["items"] if (s.get("last_active") or 0) >= since]
     note = _store_note(plane, data)
@@ -428,8 +428,8 @@ def _index_health(vault: Path) -> dict[str, Any]:
 
 
 def plane_health(plane: Plane) -> dict[str, Any]:
-    from agents.api_routes.overview import plane_health as pills
-    from agents.api_routes.sessions import get_projects
+    from kg.plane.queries import plane_health as pills
+    from kg.plane.queries import query_projects
     from kg.plane.store import list_incidents, list_resources
 
     now = plane.clock()
@@ -440,7 +440,7 @@ def plane_health(plane: Plane) -> dict[str, Any]:
         egress = list_resources(conn, kind="egress")
     finally:
         conn.close()
-    board = get_projects(plane.db)
+    board = query_projects(plane.db)
     out: dict[str, Any] = {
         "now": _iso(now),
         "groups": [{k: p.get(k) for k in ("id", "label", "status", "text", "count", "down",

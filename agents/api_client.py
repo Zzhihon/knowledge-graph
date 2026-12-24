@@ -7,7 +7,6 @@ through a unified interface.
 
 from __future__ import annotations
 
-import os
 import random
 from typing import Any, Generator
 
@@ -26,26 +25,22 @@ def _new_anthropic(key: str, base_url: str) -> anthropic.Anthropic:
     """An Anthropic client that only uses the given key, never ANTHROPIC_* from the environment.
 
     A loopback base_url (a local gateway such as Magpie) bypasses any system proxy.
+    Thread-safe: never mutates process-wide `os.environ`.
     """
     host = httpx.URL(base_url).host if base_url else ""
     local = host in ("127.0.0.1", "localhost", "::1")
-    # 清除环境变量以避免冲突
-    env_backup = {}
-    for env_key in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]:
-        if env_key in os.environ:
-            env_backup[env_key] = os.environ.pop(env_key)
-    try:
-        return anthropic.Anthropic(
-            api_key=key,
-            base_url=base_url if base_url else None,
-            http_client=httpx.Client(
-                timeout=httpx.Timeout(180.0, connect=30.0),
-                trust_env=not local,
-            ),
-        )
-    finally:
-        for env_key, env_value in env_backup.items():
-            os.environ[env_key] = env_value
+    client = anthropic.Anthropic(
+        api_key=key,
+        auth_token="",
+        base_url=base_url if base_url else "https://api.anthropic.com",
+        http_client=httpx.Client(
+            timeout=httpx.Timeout(180.0, connect=30.0),
+            trust_env=not local,
+        ),
+    )
+    # Prevent sending an empty `Authorization: Bearer ` header while ignoring ANTHROPIC_AUTH_TOKEN.
+    client.auth_token = None
+    return client
 
 
 class UnifiedClient:

@@ -43,8 +43,6 @@ Vault = Annotated[Path, Depends(heal_vault)]
 
 def _incident_view(conn: Any, vault: Path, row: dict[str, Any], entries: list[audit.AuditEntry],
                    undone: set[str], names: dict[str, str]) -> dict[str, Any]:
-    from kg.interfaces.cli.commands.plane_heal import entry_view
-
     opened, closed = row["opened_at"], row["closed_at"]
     end = closed or max(int(time.time()), opened)
     signals = list_signals(conn, row["resource_id"], since=opened - 1800, until=end + 600,
@@ -61,7 +59,7 @@ def _incident_view(conn: Any, vault: Path, row: dict[str, Any], entries: list[au
         "entry_id": row["entry_id"],
         "entry_path": str(entry.relative_to(vault)) if entry else None,
         "timeline": timeline_runs(signals),
-        "actions": [entry_view(e, undone) for e in entries if e.incident == row["id"]],
+        "actions": [audit.entry_view(e, undone) for e in entries if e.incident == row["id"]],
     }
 
 

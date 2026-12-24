@@ -34,9 +34,8 @@ MAX_PIECES = 40  # 60k chars of a page; the rest of a very long page is not inde
 
 def load_docs(vault: Path) -> list[ArtifactDoc] | None:
     """Documents for every live artifact with local text; None when there are no artifacts yet."""
+    from kg.core.redact import Scanner, load_internal_domains
     from kg.plane.artifact_docs import export_docs
-    from kg.plane.collectors.artifacts import load_artifacts_config
-    from kg.plane.sensitive import Scanner
     from kg.plane.store import connect, db_path, list_resources
 
     path = db_path(vault)
@@ -46,7 +45,7 @@ def load_docs(vault: Path) -> list[ArtifactDoc] | None:
     try:
         if not list_resources(conn, kind=KIND):
             return None
-        return export_docs(conn, Scanner(load_artifacts_config(vault).internal_domains))
+        return export_docs(conn, Scanner(load_internal_domains(vault)))
     finally:
         conn.close()
 

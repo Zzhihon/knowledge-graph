@@ -16,7 +16,16 @@ from rich.panel import Panel
 from rich.table import Table
 
 from agents.cli_plane_heal import register as register_plane_heal
-from kg.eval.retrieval import RETRIEVERS
+_EVAL_RETRIEVER_CHOICES = (
+    "current",
+    "bm25",
+    "jieba-bm25",
+    "jieba-bm25s",
+    "vector",
+    "hybrid",
+    "hybrid-rerank",
+    "all",
+)
 from kg.interfaces.cli.commands.index import index_group
 from kg.interfaces.cli.commands.models import models_group
 from kg.interfaces.cli.commands.mcp import mcp_group
@@ -663,7 +672,12 @@ def eval_mine(days: int, limit: int) -> None:
 
 
 @eval_group.command(name="run")
-@click.option("--retriever", type=click.Choice([*RETRIEVERS, "all"]), default="all", show_default=True)
+@click.option(
+    "--retriever",
+    type=click.Choice(list(_EVAL_RETRIEVER_CHOICES)),
+    default="all",
+    show_default=True,
+)
 @click.option("--tag", default="", help="报告文件名后缀")
 def eval_run(retriever: str, tag: str) -> None:
     """按 .kg/eval/retrieval.jsonl 给检索打分：hit@1、recall@5/10、MRR@10。"""

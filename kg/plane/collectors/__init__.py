@@ -20,6 +20,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Protocol, TypeVar
 
+from kg.plane.rules import Change, evaluate, register_loader
 from kg.plane.store import (
     CompactResult,
     Resource,
@@ -98,6 +99,9 @@ def load_all() -> None:
     _loaded = True
 
 
+register_loader(load_all)
+
+
 def collector_names() -> list[str]:
     load_all()
     return sorted(_REGISTRY)
@@ -129,7 +133,6 @@ class RunResult:
 def _close_gone(conn: sqlite3.Connection, gone: Sequence[str], now: int) -> list:
     """A resource that disappeared gets no more signals, so no rule could ever close its open
     incidents (an exposed dev server that was stopped, say). Close them here, saying why."""
-    from kg.plane.rules import Change
     from kg.plane.store import close_incident, list_incidents
 
     changes = []
@@ -147,8 +150,6 @@ def run_collector(conn: sqlite3.Connection, collector: Collector, *,
                   ctx: CollectContext | None = None, dry_run: bool = False,
                   compact_after: bool = True) -> RunResult:
     """Collect once and write it all in one transaction; `dry_run` rolls it back at the end."""
-    from kg.plane.rules import evaluate
-
     ctx = ctx or CollectContext(now=int(time.time()))
     collection = collector.collect(ctx)
     # The framework owns `source`: gone_at is decided per collector.

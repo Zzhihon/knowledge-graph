@@ -50,3 +50,29 @@ def test_ask_client_falls_back_to_the_pool_without_ask_section() -> None:
     ):
         assert api_client.get_ask_client() == ("pool", "m1")
         assert api_client.get_ask_client(0) == ("key0", "m0")
+
+
+def test_new_anthropic_ignores_env_without_mutating_os_environ(monkeypatch) -> None:
+    import os
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "env-key-must-not-leak")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "env-token-must-not-leak")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://env-base.invalid")
+
+    original_pop = os.environ.pop
+
+    def forbid_pop(*args, **kwargs):
+        raise AssertionError("os.environ.pop must not be called")
+
+    monkeypatch.setattr(os.environ, "pop", forbid_pop)
+    try:
+        client = api_client._new_anthropic("explicit-key", "http://127.0.0.1:3425")
+    finally:
+        monkeypatch.setattr(os.environ, "pop", original_pop)
+
+    assert client.api_key == "explicit-key"
+    assert client.auth_token is None
+    assert client.auth_headers == {"X-Api-Key": "explicit-key"}
+    assert str(client.base_url).rstrip("/") == "http://127.0.0.1:3425"
+    assert os.environ["ANTHROPIC_API_KEY"] == "env-key-must-not-leak"
+    assert os.environ["ANTHROPIC_AUTH_TOKEN"] == "env-token-must-not-leak"

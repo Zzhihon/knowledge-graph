@@ -31,7 +31,7 @@ import yaml
 from kg.capture.sessions import HEARTBEAT, Block, SessionInfo, iter_blocks
 
 if TYPE_CHECKING:
-    from kg.mcp.scrub import Scrubber
+    from kg.core.redact import Scrubber
 
 logger = logging.getLogger(__name__)
 
@@ -271,7 +271,7 @@ def _vault_for(config: CaptureConfig) -> Path:
 
 
 def _scrubber_for(config: CaptureConfig) -> Scrubber:
-    from kg.mcp.scrub import scrubber_for
+    from kg.core.redact import scrubber_for
 
     return scrubber_for(_vault_for(config))
 

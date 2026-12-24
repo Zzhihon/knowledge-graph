@@ -119,12 +119,7 @@ def run_heal_undo_command(*, audit_id: str, console: Console, vault: Path | None
     return outcome.result == audit.DONE
 
 
-def entry_view(e: audit.AuditEntry, undone: set[str]) -> dict[str, Any]:
-    item = e.to_dict()
-    item["undone"] = e.id in undone
-    item["undoable"] = (e.result == audit.DONE and not e.undo_of and e.id not in undone
-                        and e.action in ("pause_capability", "index_stale", "silence"))
-    return item
+entry_view = audit.entry_view
 
 
 def run_heal_list_command(*, console: Console, incident: int | None = None, as_json: bool = False,
