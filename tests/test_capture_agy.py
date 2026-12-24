@@ -541,3 +541,75 @@ def test_agy_incremental_byte_offset_resume(tmp_path: Path) -> None:
     assert "RSS 稳定在 120MB" in part.text
     assert "第一轮" not in part.text
     assert part.end == file.stat().st_size - len(partial.encode("utf-8"))
+
+
+@pytest.mark.parametrize("use_glob", [False, True])
+def test_orca_agy_sessions_parent_dir_and_glob_capture(tmp_path: Path, use_glob: bool) -> None:
+    """Orca AGY layout (`orca/agy-sessions/<hash>/brain` + per-session `conversation_summaries.db`)
+    is discovered via either parent dir or glob pattern while keeping subagent & deny guards."""
+    orca_root = tmp_path / "orca" / "agy-sessions"
+    proj_a = (tmp_path / "code" / "schedNautix").resolve()
+    proj_denied = (tmp_path / "work" / "company").resolve()
+    proj_a.mkdir(parents=True)
+    proj_denied.mkdir(parents=True)
+
+    # Session 1: allowed top-level + a subagent that must be skipped.
+    sess1 = orca_root / "aaaa1111"
+    _init_summaries_db(
+        sess1 / "conversation_summaries.db",
+        [
+            ("conv-orca-top", json.dumps([f"file://{quote(str(proj_a))}"]), "", 0),
+            ("conv-orca-sub", json.dumps([f"file://{quote(str(proj_a))}"]), "conv-orca-top", 1),
+        ],
+    )
+    _write_transcript(
+        sess1 / "brain",
+        "conv-orca-top",
+        [
+            _agy_record("USER_INPUT", "USER_EXPLICIT", content="请整理 Orca AGY 会话扫描的设计方案"),
+            _agy_record("PLANNER_RESPONSE", "MODEL", content="按会话目录展开 brain 和 summaries db。"),
+        ],
+    )
+    _write_transcript(
+        sess1 / "brain",
+        "conv-orca-sub",
+        [
+            _agy_record("USER_INPUT", "USER_EXPLICIT", content="子代理任务不应被捕获进入收件箱"),
+            _agy_record("PLANNER_RESPONSE", "MODEL", content="subagent reply"),
+        ],
+    )
+
+    # Session 2: denied company workspace must be skipped.
+    sess2 = orca_root / "bbbb2222"
+    _init_summaries_db(
+        sess2 / "conversation_summaries.db",
+        [("conv-orca-deny", json.dumps([f"file://{quote(str(proj_denied))}"]), "", 0)],
+    )
+    _write_transcript(
+        sess2 / "brain",
+        "conv-orca-deny",
+        [
+            _agy_record("USER_INPUT", "USER_EXPLICIT", content="公司内网仓库排查不应被自动沉淀"),
+            _agy_record("PLANNER_RESPONSE", "MODEL", content="denied reply"),
+        ],
+    )
+
+    source_path = (orca_root / "*" / "brain") if use_glob else orca_root
+    config = CaptureConfig(
+        root=tmp_path / "vault" / ".kg" / "capture",
+        sources={"orca_agy": source_path},
+        allow=(AllowRoot(proj_a, container=False, exact=False),),
+        deny=(proj_denied,),
+        start_date=date(2026, 1, 1),
+        budget=Budget(min_user_chars=5),
+    )
+
+    res = scan(config, now=_at(1))
+    assert len(res.parts) == 1
+    part = res.parts[0]
+    assert part.source == "agy"
+    assert part.info.session_id == "conv-orca-top"
+    assert part.project == "schedNautix"
+    assert "Orca AGY 会话扫描" in part.text
+    assert res.skipped.get("subagent") == 1
+    assert res.skipped.get("not-allowed") == 1

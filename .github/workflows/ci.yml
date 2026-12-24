@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python (pytest + ruff + architecture gates)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies (dev, no heavy local ML models)
+        run: uv sync --extra dev
+
+      - name: Architecture, security & contract gates
+        run: |
+          uv run pytest -v \
+            tests/test_architecture.py \
+            tests/test_api_security.py \
+            tests/test_plane_coalescing.py \
+            tests/test_vault_sqlite_graph.py \
+            tests/test_skill_proposals_contract.py
+
+      - name: Full Python test suite
+        run: uv run pytest -q
+
+      - name: Ruff lint on core & tests
+        run: |
+          uv run ruff check \
+            kg/core \
+            kg/vault \
+            kg/plane/queries.py \
+            kg/plane/store.py \
+            agents/local_guard.py \
+            agents/api.py \
+            tests/test_architecture.py \
+            tests/test_api_security.py \
+            tests/test_plane_coalescing.py \
+            tests/test_vault_sqlite_graph.py \
+            tests/test_skill_proposals_contract.py
+
+  web:
+    name: Web (typecheck + arch-check + test + build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Architecture check
+        run: npm run arch-check
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Production build
+        run: npm run build
+
+  go:
+    name: Go Core (CGO_ENABLED=0 build + vet + test)
+    if: hashFiles('go/go.mod') != ''
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: go
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -v ./...

@@ -308,6 +308,7 @@ _PARSERS: dict[str, Callable[[dict[str, Any], int, SessionInfo], list[Block]]] =
     "claude": claude_blocks,
     "codex": codex_blocks,
     "agy": agy_blocks,
+    "orca_agy": agy_blocks,
 }
 
 

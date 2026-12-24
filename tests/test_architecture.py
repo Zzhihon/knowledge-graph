@@ -27,6 +27,15 @@ EVAL_IMPORTERS_ALLOWLIST = frozenset({
 # Explicit allowlist for `/api/*` routes exempt from `local_guard` (currently none).
 LOCAL_GUARD_EXEMPT_PATHS: frozenset[str] = frozenset()
 
+# Legacy storage / unused SDK packages permanently banned from `agents/` and `kg/`.
+BANNED_LEGACY_IMPORTS = frozenset({
+    "weaviate",
+    "surrealdb",
+    "lancedb",
+    "bm25s",
+    "openai",
+})
+
 
 def _module_map(pkg_dir: Path) -> dict[str, Path]:
     modules: dict[str, Path] = {}
@@ -199,3 +208,15 @@ def test_all_api_routes_covered_by_local_guard() -> None:
         if not (deps & {"require_local_api", "require_local", "require_same_origin_json"}):
             unguarded.append((sorted(route.methods or ()), route.path))
     assert unguarded == [], f"Unguarded /api/* routes found: {unguarded}"
+
+
+def test_zero_banned_legacy_storage_imports() -> None:
+    """`agents/` and `kg/` must never import removed legacy DB/SDK dependencies."""
+    offenders: list[tuple[str, str]] = []
+    for pkg in ("agents", "kg"):
+        for mod, file in _module_map(ROOT / pkg).items():
+            for target in sorted(_ast_imported_modules(file)):
+                top = target.split(".", 1)[0]
+                if top in BANNED_LEGACY_IMPORTS:
+                    offenders.append((mod, target))
+    assert offenders == [], f"Banned legacy storage imports found: {offenders}"

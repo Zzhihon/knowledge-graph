@@ -73,7 +73,7 @@ description: 把 kg capture 读好的一批 Claude Code / Codex / Antigravity (A
 
 ```json
 {
-  "batch": "<批次>",
+  "batch_id": "<批次>",
   "proposals": [
     {
       "kind": "rule",

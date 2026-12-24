@@ -14,6 +14,7 @@ batches without one count as pending.
 
 from __future__ import annotations
 
+import glob
 import json
 import logging
 import os
@@ -99,11 +100,51 @@ class CaptureConfig:
         return self.root / "inbox"
 
 
+def _has_glob(text: str) -> bool:
+    return any(ch in text for ch in "*?[")
+
+
 def _expand(raw: str | None) -> Path:
     if not raw:
         # A bare `~` in YAML is null, not the home folder.
         raise ValueError('配置里有空路径；主目录要写成带引号的 "~"')
-    return Path(os.path.expanduser(raw)).resolve()
+    expanded = os.path.expanduser(raw)
+    if _has_glob(expanded):
+        return Path(expanded)
+    return Path(expanded).resolve()
+
+
+def _is_agy_source(source: str) -> bool:
+    return source in ("agy", "orca_agy")
+
+
+def _agy_roots(folder: Path) -> list[tuple[Path, Path]]:
+    """Expand an AGY or Orca AGY source into `[(brain_dir, summaries_db), ...]`.
+
+    Supports:
+    - Single AGY CLI root (`~/.gemini/antigravity-cli/brain` or its parent)
+    - Parent Orca AGY sessions root (`~/Library/Application Support/orca/agy-sessions`)
+      containing `<session_hash>/brain` + `<session_hash>/conversation_summaries.db`
+    - Glob pattern (`~/Library/Application Support/orca/agy-sessions/*/brain`)
+    """
+    raw = str(folder)
+    if _has_glob(raw):
+        matched = sorted(Path(p).resolve() for p in glob.glob(raw) if Path(p).is_dir())
+        return [_agy_paths(m) for m in matched]
+    if not folder.is_dir():
+        return []
+    if (
+        (folder / "brain").is_dir()
+        or folder.name == "brain"
+        or (folder / "conversation_summaries.db").is_file()
+    ):
+        return [_agy_paths(folder)]
+    children = [
+        _agy_paths(child)
+        for child in sorted(folder.iterdir())
+        if child.is_dir() and (child / "brain").is_dir()
+    ]
+    return children or [_agy_paths(folder)]
 
 
 def load_capture_config(vault: Path) -> CaptureConfig:
@@ -349,46 +390,46 @@ def _to_int(value: Any) -> int:
 
 def _load_agy_metadata(folder: Path) -> dict[str, AgyMeta]:
     """Load AGY conversation workspaces and subagent markers strictly read-only."""
-    _, db_path = _agy_paths(folder)
-    if not db_path.is_file():
-        return {}
-    uri = f"{db_path.resolve().as_uri()}?mode=ro"
-    try:
-        with closing(sqlite3.connect(uri, uri=True)) as conn:
-            conn.execute("PRAGMA query_only = ON")
-            parent_ids: set[str] = set()
-            try:
-                for (cid,) in conn.execute("SELECT conversation_id FROM conversation_parents"):
-                    if cid:
-                        parent_ids.add(str(cid))
-            except sqlite3.OperationalError:
-                pass
-            rows = conn.execute(
-                "SELECT conversation_id, workspace_uris, parent_conversation_id, nesting_depth "
-                "FROM conversation_summaries"
-            ).fetchall()
-    except (sqlite3.Error, OSError, ValueError) as exc:
-        logger.warning("读取 AGY 会话元数据失败（%s）：%s", db_path, exc)
-        return {}
-
     metadata: dict[str, AgyMeta] = {}
-    for conv_id, workspace_uris, parent_conv_id, nesting_depth in rows:
-        if not conv_id:
+    for _, db_path in _agy_roots(folder):
+        if not db_path.is_file():
             continue
-        cid = str(conv_id)
-        is_subagent = (
-            bool(str(parent_conv_id or "").strip())
-            or _to_int(nesting_depth) > 0
-            or cid in parent_ids
-        )
-        metadata[cid] = AgyMeta(
-            conversation_id=cid,
-            cwd=_parse_agy_workspace(workspace_uris),
-            is_subagent=is_subagent,
-        )
-    for cid in parent_ids:
-        if cid not in metadata:
-            metadata[cid] = AgyMeta(conversation_id=cid, cwd="", is_subagent=True)
+        uri = f"{db_path.resolve().as_uri()}?mode=ro"
+        try:
+            with closing(sqlite3.connect(uri, uri=True)) as conn:
+                conn.execute("PRAGMA query_only = ON")
+                parent_ids: set[str] = set()
+                try:
+                    for (cid,) in conn.execute("SELECT conversation_id FROM conversation_parents"):
+                        if cid:
+                            parent_ids.add(str(cid))
+                except sqlite3.OperationalError:
+                    pass
+                rows = conn.execute(
+                    "SELECT conversation_id, workspace_uris, parent_conversation_id, nesting_depth "
+                    "FROM conversation_summaries"
+                ).fetchall()
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            logger.warning("读取 AGY 会话元数据失败（%s）：%s", db_path, exc)
+            continue
+
+        for conv_id, workspace_uris, parent_conv_id, nesting_depth in rows:
+            if not conv_id:
+                continue
+            cid = str(conv_id)
+            is_subagent = (
+                bool(str(parent_conv_id or "").strip())
+                or _to_int(nesting_depth) > 0
+                or cid in parent_ids
+            )
+            metadata[cid] = AgyMeta(
+                conversation_id=cid,
+                cwd=_parse_agy_workspace(workspace_uris),
+                is_subagent=is_subagent,
+            )
+        for cid in parent_ids:
+            if cid not in metadata:
+                metadata[cid] = AgyMeta(conversation_id=cid, cwd="", is_subagent=True)
     return metadata
 
 
@@ -544,17 +585,21 @@ def _candidates(config: CaptureConfig, states: dict[str, FileState], now: float)
     earliest = datetime.combine(config.start_date, datetime.min.time(), TZ).timestamp()
     idle_before = now - config.budget.idle_minutes * 60
     found: list[tuple[float, Path]] = []
+    seen_files: set[Path] = set()
     for source, folder in config.sources.items():
-        if not folder.is_dir():
-            continue
-        if source == "agy":
-            scan_root, _ = _agy_paths(folder)
-            files = scan_root.glob("*/.system_generated/logs/transcript.jsonl")
+        if _is_agy_source(source):
+            files: list[Path] = []
+            for scan_root, _ in _agy_roots(folder):
+                if scan_root.is_dir():
+                    files.extend(scan_root.glob("*/.system_generated/logs/transcript.jsonl"))
         else:
-            files = folder.rglob("*.jsonl")
-        for file in files:
-            if not file.is_file():
+            if not folder.is_dir():
                 continue
+            files = list(folder.rglob("*.jsonl"))
+        for file in files:
+            if not file.is_file() or file in seen_files:
+                continue
+            seen_files.add(file)
             if source == "claude" and "subagents" in file.parts:
                 continue
             stat = file.stat()
@@ -568,7 +613,14 @@ def _candidates(config: CaptureConfig, states: dict[str, FileState], now: float)
 
 
 def _source_of(file: Path, config: CaptureConfig) -> str:
-    matches = [(name, folder) for name, folder in config.sources.items() if folder in file.parents]
+    matches: list[tuple[str, Path]] = []
+    for name, folder in config.sources.items():
+        if _is_agy_source(name):
+            for scan_root, _ in _agy_roots(folder):
+                if scan_root in file.parents:
+                    matches.append((name, scan_root))
+        elif folder in file.parents:
+            matches.append((name, folder))
     return max(matches, key=lambda item: len(item[1].parts))[0]
 
 
@@ -584,14 +636,18 @@ def scan(
     budget = config.budget
     room = budget.max_chars_per_batch
     moved: dict[str, FileState] = {}
-    agy_meta = _load_agy_metadata(config.sources["agy"]) if "agy" in config.sources else {}
+    agy_meta: dict[str, AgyMeta] = {}
+    for src_name, src_folder in config.sources.items():
+        if _is_agy_source(src_name):
+            agy_meta.update(_load_agy_metadata(src_folder))
     scrubber = _scrubber_for(config)
     candidates = _candidates(config, states, moment.timestamp())
     for index, file in enumerate(candidates):
         if room <= 0 or len(result.parts) >= budget.max_sessions_per_batch:
             result.remaining = len(candidates) - index
             break
-        source = _source_of(file, config)
+        raw_source = _source_of(file, config)
+        source = "agy" if _is_agy_source(raw_source) else raw_source
         key = str(file)
         state = states.get(key, FileState())
         if source == "agy":

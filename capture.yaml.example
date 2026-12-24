@@ -5,6 +5,7 @@ sources:
   claude: ~/.claude/projects
   codex: ~/.codex/sessions
   # agy: ~/.gemini/antigravity-cli/brain
+  # orca_agy: ~/Library/Application Support/orca/agy-sessions
 
 # 允许读的项目目录（含子目录）。container: true 表示它的每个子目录各算一个项目；
 # exact: true 只匹配这个目录本身（比如主目录，不想把所有子目录都放进来）。
