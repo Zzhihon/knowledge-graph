@@ -1,7 +1,8 @@
-import { useState, useEffect, useMemo, useCallback, type CSSProperties } from 'react'
+import { useState, useEffect, useMemo, useCallback } from 'react'
 import { ArrowLeft, Search, ArrowUpDown, ArrowDown, ArrowUp } from 'lucide-react'
 import { get } from '../api/client'
 import { useReader } from '../lib/library'
+import { chipVars } from '../components/k/Chip'
 import { Problem, Section, btn } from '../components/k/HubBits'
 import type { DomainOverview, DomainsOverviewResponse, EntryDetail } from '../types'
 
@@ -15,10 +16,7 @@ interface DomainDetailViewProps {
   onPreviewEntry?: (id: string) => void
 }
 
-const chipTone = (c: string, cs: string): CSSProperties => ({
-  ['--c' as string]: `var(${c})`,
-  ['--cs' as string]: `var(${cs})`,
-})
+const chipTone = chipVars
 
 const getMetricColor = (value: number): string => {
   if (value >= 0.7) return 'bg-k-ok'

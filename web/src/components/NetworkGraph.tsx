@@ -5,33 +5,35 @@ import type { NetworkNode, NetworkEdge } from '../types'
 /** A colour token from styles/aihot.css, read when the graph is drawn so it follows the theme. */
 const themeVar = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
 
-// Domain → color mapping (consistent hues for the dark theme)
+// Domain → theme-aware CSS token mapping (adapts automatically to light & dark themes)
 const DOMAIN_COLORS: Record<string, string> = {
-  golang: '#00ADD8',
-  algorithm: '#F59E0B',
-  'system-design': '#8B5CF6',
-  architecture: '#8B5CF6',
-  infrastructure: '#06B6D4',
-  kubernetes: '#326CE5',
-  database: '#EF4444',
-  networking: '#10B981',
-  security: '#F97316',
-  frontend: '#EC4899',
-  backend: '#6366F1',
-  devops: '#14B8A6',
-  cloud: '#3B82F6',
-  'machine-learning': '#A855F7',
-  career: '#F472B6',
+  golang: 'var(--k-graph-cyan)',
+  algorithm: 'var(--k-graph-amber)',
+  'system-design': 'var(--k-graph-violet)',
+  architecture: 'var(--k-graph-violet)',
+  infrastructure: 'var(--k-graph-teal)',
+  kubernetes: 'var(--k-graph-blue)',
+  database: 'var(--k-graph-red)',
+  networking: 'var(--k-graph-green)',
+  security: 'var(--k-graph-orange)',
+  frontend: 'var(--k-graph-pink)',
+  backend: 'var(--k-graph-indigo)',
+  devops: 'var(--k-graph-teal)',
+  cloud: 'var(--k-graph-blue)',
+  'machine-learning': 'var(--k-graph-violet)',
+  career: 'var(--k-graph-pink)',
 }
 const FALLBACK_COLORS = [
-  '#64748B', '#78716C', '#71717A', '#737373',
-  '#6B7280', '#9CA3AF', '#A1A1AA', '#A3A3A3',
+  'var(--k-graph-fallback)',
+  'var(--k-ink-3)',
+  'var(--k-ink-4)',
+  'var(--k-note)',
 ]
 
 const EDGE_COLORS: Record<string, string> = {
-  references: '#3B82F6',
-  prerequisites: '#F59E0B',
-  supersedes: '#EF4444',
+  references: 'var(--k-edge-ref)',
+  prerequisites: 'var(--k-edge-pre)',
+  supersedes: 'var(--k-edge-sup)',
 }
 
 function getDomainColor(domains: string[]): string {
@@ -43,7 +45,7 @@ function getDomainColor(domains: string[]): string {
     const hash = domains[0].split('').reduce((a, c) => a + c.charCodeAt(0), 0)
     return FALLBACK_COLORS[hash % FALLBACK_COLORS.length]
   }
-  return '#64748B'
+  return 'var(--k-graph-fallback)'
 }
 
 interface SimNode extends d3.SimulationNodeDatum {

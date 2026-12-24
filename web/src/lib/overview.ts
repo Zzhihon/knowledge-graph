@@ -1,5 +1,8 @@
 // The overview page's data (/api/overview) and the open incidents behind the 异常 badge.
 import { get } from '../api/client'
+import type { PlaneIncident } from '../types/incident'
+
+export type Incident = PlaneIncident
 
 export type Failed = { ok: false; error: string }
 export type Block<T> = ({ ok: true } & T) | Failed
@@ -75,17 +78,6 @@ export interface Overview {
   fresh: Block<{ count: number }>
   inprogress: Block<{ items: ProjectCard[]; count: number; stale: boolean; collected_at: number | null }>
   artifacts: Block<{ items: ArtifactCard[]; count: number; expired: number; expiring: number; sensitive: number; public_sensitive: number }>
-}
-
-export interface Incident {
-  id: number
-  resource_id: string
-  rule: string
-  opened_at: number
-  closed_at: number | null
-  severity: 'info' | 'warning' | 'critical'
-  summary: string
-  evidence: Record<string, unknown> | null
 }
 
 export const REFRESH_MS = 30_000

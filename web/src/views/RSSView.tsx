@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Rss,
   Play,
@@ -15,6 +15,7 @@ import {
   GitMerge,
   SkipForward,
 } from 'lucide-react'
+import { chipVars } from '../components/k/Chip'
 import { Problem, Section, btnPrimary, field } from '../components/k/HubBits'
 import type { RSSPullState, RSSPullActions } from '../hooks/useRSSPull'
 
@@ -23,10 +24,7 @@ interface Props {
   pullActions: RSSPullActions
 }
 
-const tone = (c: string, cs: string): CSSProperties => ({
-  ['--c' as string]: `var(${c})`,
-  ['--cs' as string]: `var(${cs})`,
-})
+const tone = chipVars
 
 export default function RSSView({ pullState, pullActions }: Props) {
   const { feeds, feedsLoaded, phase, feedResults, articleResults, summary, totalArticles, error } = pullState

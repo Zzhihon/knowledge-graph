@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { RefreshCw, Search } from 'lucide-react'
 import { get } from '../api/client'
+import { chipVars } from '../components/k/Chip'
 import { Problem, Section, btn } from '../components/k/HubBits'
 import type { HealthReview, HealthItem } from '../types'
 
@@ -13,15 +14,10 @@ function classifyItem(_item: HealthItem, category: string): IssueType {
   return '草稿'
 }
 
-const chipTone = (c: string, cs: string): CSSProperties => ({
-  ['--c' as string]: `var(${c})`,
-  ['--cs' as string]: `var(${cs})`,
-})
-
 const ISSUE_TONE: Record<IssueType, CSSProperties> = {
-  过时: chipTone('--k-amber-ink', '--k-amber-soft'),
-  薄弱: chipTone('--k-hot', '--k-hot-soft'),
-  草稿: chipTone('--k-ink-3', '--k-line-soft'),
+  过时: chipVars('--k-amber-ink', '--k-amber-soft'),
+  薄弱: chipVars('--k-hot', '--k-hot-soft'),
+  草稿: chipVars('--k-ink-3', '--k-line-soft'),
 }
 
 interface Props {

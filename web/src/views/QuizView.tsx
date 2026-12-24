@@ -1,7 +1,7 @@
-import { useState, type CSSProperties } from 'react'
+import { useState } from 'react'
 import { Play, CheckCircle2, BookOpen, Eye, RotateCcw, Loader2 } from 'lucide-react'
-import Markdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
+import Markdown from '../components/k/Markdown'
+import { chipVars } from '../components/k/Chip'
 import { Problem, btn, btnPrimary, field } from '../components/k/HubBits'
 import { get, post } from '../api/client'
 import type { QuizEntry, ScoreResult } from '../types'
@@ -12,10 +12,7 @@ interface Props {
   onPreviewEntry?: (entryId: string) => void
 }
 
-const tone = (c: string, cs: string): CSSProperties => ({
-  ['--c' as string]: `var(${c})`,
-  ['--cs' as string]: `var(${cs})`,
-})
+const tone = chipVars
 
 const DOMAIN_LABELS: Record<string, string> = {
   all: '全量域',
@@ -260,11 +257,7 @@ export default function QuizView({ onPreviewEntry }: Props) {
             {/* Question prompt */}
             <div className="px-5 py-7 sm:px-8">
               <div className="text-[12px] font-semibold tracking-[0.04em] text-k-ink4">题目</div>
-              <div className="k-prose mt-3">
-                <Markdown remarkPlugins={[remarkGfm]}>
-                  {currentCard.question || currentCard.title}
-                </Markdown>
-              </div>
+              <Markdown source={currentCard.question || currentCard.title} className="mt-3" />
             </div>
 
             {/* Reveal control OR revealed answer + SM-2 rating */}
@@ -285,9 +278,7 @@ export default function QuizView({ onPreviewEntry }: Props) {
                     </span>
                     <h3 className="text-[15.5px] font-[650] text-k-ink">{currentCard.title}</h3>
                   </div>
-                  <div className="k-prose mt-4">
-                    <Markdown remarkPlugins={[remarkGfm]}>{currentCard.answer}</Markdown>
-                  </div>
+                  <Markdown source={currentCard.answer} className="mt-4" />
                 </div>
 
                 <div className="border-t border-k-line-soft bg-k-surface px-5 py-5 sm:px-8">

@@ -1,5 +1,8 @@
 // The 出口 page's data: GET /api/plane/egress (see agents/api_routes/egress.py). Times are Unix seconds.
 import { get } from './client'
+import type { PlaneIncident } from '../types/incident'
+
+export type { PlaneIncident }
 
 export type EgressStatus = 'up' | 'down' | 'degraded' | 'unknown' | 'asleep' | 'nodata'
 
@@ -11,10 +14,6 @@ export interface PurityCheck { status: 'ok' | 'warn' | 'hint' | 'unknown' | 'ski
 export interface EgressAvailability {
   target: number; window_s: number; ratio: number | null; good_s: number; bad_s: number; excluded_s: number
   budget_s: number; budget_left_s: number; budget_left_ratio: number | null
-}
-export interface PlaneIncident {
-  id: number; resource_id: string; rule: string; opened_at: number; closed_at: number | null
-  severity: 'info' | 'warning' | 'critical'; summary: string; evidence: Record<string, unknown> | null
 }
 export interface EgressLine {
   id: string

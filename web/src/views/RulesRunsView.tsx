@@ -11,6 +11,7 @@ import {
 import { usePoll } from '../hooks/usePoll'
 import { formatAgo as ago, formatDuration as dur, formatHm as hm, formatUntil as until, formatWhen as when, sameDay } from '../lib/time'
 import { Drawer, KV, Live, Problem, Section, btn, field } from '../components/k/HubBits'
+import { Chip } from '../components/k/Chip'
 import RuleEditor from '../components/k/RuleEditor'
 import { Empty } from '../components/k/Empty'
 
@@ -183,9 +184,9 @@ function RulesList({ s, doc, onEdit, onControl, busy }: {
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <span className="truncate text-[14.5px] font-medium text-k-ink">{l.name}</span>
-                <span className="k-chip plain shrink-0" style={scheduled ? undefined : { ['--c' as string]: 'var(--k-violet)', ['--cs' as string]: 'var(--k-violet-soft)' }}>
+                <Chip plain className="shrink-0" tone={scheduled ? undefined : 'violet'}>
                   {scheduled ? '定时' : '事件'}
-                </span>
+                </Chip>
                 <PausedChip pauses={pauses} />
               </div>
               <div className="truncate text-[12.5px] text-k-ink4">{trigger(s, l.name, l.types, l.source)} · {l.agent}</div>

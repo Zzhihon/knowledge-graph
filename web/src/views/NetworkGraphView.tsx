@@ -1,7 +1,8 @@
-import { useState, useEffect, useMemo, type CSSProperties } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { Loader2, Filter, Eye, EyeOff, Maximize2, Minimize2, Search, X, BookOpen } from 'lucide-react'
 import NetworkGraph, { DOMAIN_COLORS, EDGE_COLORS, getDomainColor } from '../components/NetworkGraph'
 import { get } from '../api/client'
+import { chipVars } from '../components/k/Chip'
 import { Problem, btn, btnPrimary } from '../components/k/HubBits'
 import type { NetworkData, NetworkNode } from '../types'
 
@@ -9,10 +10,7 @@ interface Props {
   onPreviewEntry: (id: string) => void
 }
 
-const chipTone = (c: string, cs: string): CSSProperties => ({
-  ['--c' as string]: `var(${c})`,
-  ['--cs' as string]: `var(${cs})`,
-})
+const chipTone = chipVars
 
 const EDGE_LABELS: Record<string, string> = {
   references: '引用',

@@ -1,10 +1,11 @@
 // The 本地服务 page's endpoints (agents/api_routes/services.py). Times are Unix seconds.
 import { get, post } from './client'
+import type { IncidentSummary } from '../types/incident'
 
 export type ServiceGroup = 'mine' | 'tool' | 'system'
 export type ServiceStatus = 'up' | 'degraded' | 'down' | 'asleep' | 'unknown'
 
-export interface ServiceIncident { id: number; rule: string; severity: 'info' | 'warning' | 'critical'; summary: string; opened_at: number }
+export type ServiceIncident = IncidentSummary
 export interface ServiceHealth { url: string; code: number; ms: number | null; ok: boolean; error?: string }
 export interface ServicePort { port: number; addresses: string[]; exposed: boolean; id: string; incidents: ServiceIncident[] }
 

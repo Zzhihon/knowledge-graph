@@ -1,6 +1,7 @@
-import { useEffect, useState, type CSSProperties } from 'react'
+import { useEffect, useState } from 'react'
 import { Network, GitCommit, Activity, Sparkles, ExternalLink, Search, ArrowLeft, Merge } from 'lucide-react'
 import { get, post } from '../api/client'
+import { chipVars } from '../components/k/Chip'
 import { Problem, Section, btn, btnPrimary, field } from '../components/k/HubBits'
 import type { LinkSuggestion, DiffRecord, CrossDomainInsight, Backlink, DistillGroup, DistillResult } from '../types'
 
@@ -10,10 +11,7 @@ interface Props {
 
 type GraphTab = 'all' | 'links' | 'backlinks' | 'distill' | 'cross'
 
-const chipTone = (c: string, cs: string): CSSProperties => ({
-  ['--c' as string]: `var(${c})`,
-  ['--cs' as string]: `var(${cs})`,
-})
+const chipTone = chipVars
 
 export default function GraphView({ onPreviewEntry }: Props) {
   const [activeTab, setActiveTab] = useState<GraphTab>('all')

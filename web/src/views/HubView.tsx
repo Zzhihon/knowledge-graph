@@ -7,6 +7,7 @@ import { BY, money, namesOf, tr } from '../lib/hub'
 import { usePoll } from '../hooks/usePoll'
 import { formatAgo as ago, formatWhen as when } from '../lib/time'
 import { Drawer, KV, Live, Problem, Section, btn, btnPrimary, field } from '../components/k/HubBits'
+import { Chip } from '../components/k/Chip'
 import { Empty } from '../components/k/Empty'
 
 const VAULT_FILE = /(?:[^\s"'`]*\/)?((?:0\d|1[01])-[^\s/]+\/[^\s"'`]+\.md)/g
@@ -53,9 +54,9 @@ function Ticket({ card, onDone }: { card: HubCard; onDone: () => void }) {
       <span aria-hidden className="absolute inset-y-0 left-0 w-[3px]" style={{ background: ask ? 'var(--k-amber)' : 'var(--k-accent)' }} />
       <header className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-k-ink4">
         <span className="k-mono">#{card.id}</span>
-        <span className="k-chip" style={ask ? undefined : { ['--c' as string]: 'var(--k-accent)', ['--cs' as string]: 'var(--k-accent-soft)' }}>
+        <Chip tone={ask ? undefined : 'accent'}>
           {ask ? '要你选' : '要你留意'}
-        </span>
+        </Chip>
         <span className="truncate">{card.rule}</span>
         <span className="ml-auto whitespace-nowrap">{ago(card.createdAt)}</span>
       </header>

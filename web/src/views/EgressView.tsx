@@ -4,6 +4,7 @@
 import { useCallback, useMemo, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react'
 import { fetchEgress, type EgressLine, type EgressPoint, type EgressSpan, type PurityCheck } from '../api/egress'
 import { Section } from '../components/k/HubBits'
+import { Chip, chipVars } from '../components/k/Chip'
 import { Empty } from '../components/k/Empty'
 import { usePoll } from '../hooks/usePoll'
 import { formatAgo, formatDurationSeconds as minutes, formatHm as hm, formatWhen } from '../lib/time'
@@ -21,7 +22,7 @@ const STATUS: Record<string, { label: string; ink: string; soft: string }> = {
 const statusOf = (s: string | null | undefined) => STATUS[s ?? 'unknown'] ?? STATUS.unknown
 const tone = (s: string | null | undefined): CSSProperties => {
   const t = statusOf(s)
-  return { ['--c' as string]: `var(${t.ink})`, ['--cs' as string]: `var(${t.soft})` }
+  return chipVars(t.ink, t.soft)
 }
 
 const CHECK: Record<string, { label: string; ink: string; soft: string }> = {
@@ -48,10 +49,6 @@ const SEVERITY: Record<string, [string, string, string]> = {
 const stamp = (ts: number | null | undefined, now: number) => formatWhen(ts, now, '从未')
 const ago = (ts: number | null | undefined, now: number) => formatAgo(ts, { now, empty: '从未' })
 const pct = (r: number | null | undefined, digits = 2) => (r === null || r === undefined ? '—' : `${(r * 100).toFixed(digits)}%`)
-
-function Chip({ style, children }: { style: CSSProperties; children: ReactNode }) {
-  return <span className="k-chip" style={style}>{children}</span>
-}
 
 // ── 24-hour status bar ────────────────────────────────────────────────────
 
@@ -190,7 +187,7 @@ function PurityCard({ name, check, now }: { name: string; check?: PurityCheck; n
       <span aria-hidden className="absolute inset-y-0 left-0 w-[3px]" style={{ background: `var(${t.ink})` }} />
       <header className="flex items-center gap-2">
         <h3 className="min-w-0 truncate text-[14.5px] font-[650] text-k-ink">{name}</h3>
-        <span className="ml-auto"><Chip style={{ ['--c' as string]: `var(${t.ink})`, ['--cs' as string]: `var(${t.soft})` }}>{check ? t.label : '还没查'}</Chip></span>
+        <span className="ml-auto"><Chip style={chipVars(t.ink, t.soft)}>{check ? t.label : '还没查'}</Chip></span>
       </header>
       <p className="mt-1.5 break-words text-[13.5px] leading-[1.65] text-k-ink3">{check?.summary ?? '等下一次纯净度检查（每小时一次，出口 IP 变化时立即）'}</p>
       <p className="mt-2 text-[12px] text-k-ink4">上次检查 <span className="k-num">{stamp(check?.checked_at, now)}</span>{check?.checked_at ? `（${ago(check.checked_at, now)}）` : ''}</p>
@@ -248,7 +245,7 @@ function LineCard({ line, now, hours }: { line: EgressLine; now: number; hours: 
             return (
               <div key={i.id} role="alert" className="flex flex-wrap items-baseline gap-x-2 gap-y-1 rounded-tile border px-4 py-2.5 text-[14px]"
                 style={{ background: `var(${soft})`, borderColor: `color-mix(in srgb, var(${ink}) 30%, transparent)` }}>
-                <Chip style={{ ['--c' as string]: `var(${ink})`, ['--cs' as string]: 'var(--k-surface)' }}>{label}</Chip>
+                <Chip style={chipVars(ink, '--k-surface')}>{label}</Chip>
                 <span className="font-semibold text-k-ink">{RULE[i.rule] ?? i.rule}</span>
                 <span className="min-w-0 break-words text-k-ink2">{i.summary}</span>
                 <span className="ml-auto whitespace-nowrap text-[12.5px] text-k-ink4">从 {stamp(since, now)} 起 · {ago(i.opened_at, now)}开</span>

@@ -1,6 +1,7 @@
-import { useState, useEffect, type CSSProperties } from 'react'
+import { useState, useEffect } from 'react'
 import { Search } from 'lucide-react'
 import { get } from '../api/client'
+import { chipVars } from '../components/k/Chip'
 import { Problem } from '../components/k/HubBits'
 import type { DomainsOverviewResponse, DomainOverview } from '../types'
 
@@ -10,10 +11,7 @@ interface Props {
   onSelectDomain: (domain: DomainOverview) => void
 }
 
-const chipTone = (c: string, cs: string): CSSProperties => ({
-  ['--c' as string]: `var(${c})`,
-  ['--cs' as string]: `var(${cs})`,
-})
+const chipTone = chipVars
 
 const scoreToneVar = (value: number): string => {
   if (value >= 0.7) return 'var(--k-ok)'

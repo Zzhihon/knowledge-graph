@@ -1,5 +1,6 @@
 import { createContext, useContext, type CSSProperties } from 'react'
 import { get } from '../api/client'
+import { chipVars } from '../components/k/Chip'
 
 export interface LibraryCard {
   id: string
@@ -73,7 +74,7 @@ const TONE: Record<string, [string, string]> = {
 }
 export function tone(kind: string): CSSProperties {
   const [c, cs] = TONE[kind] ?? ['--k-ink-4', '--k-line-soft']
-  return { ['--c' as string]: `var(${c})`, ['--cs' as string]: `var(${cs})` }
+  return chipVars(c, cs)
 }
 
 /** The ink colour variable for a kind, for dots and rails. */

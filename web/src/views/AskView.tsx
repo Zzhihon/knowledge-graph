@@ -1,7 +1,7 @@
-import { useState, useRef, useEffect, useCallback, type CSSProperties } from 'react'
+import { useState, useRef, useEffect, useCallback } from 'react'
 import { Search, Sparkles, BrainCircuit, Send, Loader2, BookPlus, RotateCcw, ExternalLink } from 'lucide-react'
-import Markdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
+import Markdown from '../components/k/Markdown'
+import { chipVars } from '../components/k/Chip'
 import { get, post } from '../api/client'
 import { streamSSE } from '../api/sse'
 import { artifacts } from '../api/artifacts'
@@ -23,10 +23,7 @@ const WELCOME_MSG: Message = {
   content: '你好，我是你的 Vault 知识助理。你可以直接向我提问（如："滑动窗口和双指针的区别"），我会调用图谱进行 RAG 回答；或者切换到语义检索模式进行搜索。',
 }
 
-const chipTone = (c: string, cs: string): CSSProperties => ({
-  ['--c' as string]: `var(${c})`,
-  ['--cs' as string]: `var(${cs})`,
-})
+const chipTone = chipVars
 
 interface Props {
   conversationId: string | null
@@ -269,13 +266,11 @@ export default function AskView({ conversationId, onConversationCreated, onPrevi
                   )}
 
                   {!isUser && msg.content ? (
-                    <div className={msg.isError ? 'whitespace-pre-wrap text-k-hot' : 'prose-chat'}>
-                      {msg.isError ? (
-                        msg.content
-                      ) : (
-                        <Markdown remarkPlugins={[remarkGfm]}>{msg.content}</Markdown>
-                      )}
-                    </div>
+                    msg.isError ? (
+                      <div className="whitespace-pre-wrap text-k-hot">{msg.content}</div>
+                    ) : (
+                      <Markdown source={msg.content} className="k-prose-sm" />
+                    )
                   ) : isUser ? (
                     <div className="whitespace-pre-wrap break-words">{msg.content}</div>
                   ) : null}

@@ -4,12 +4,13 @@ import { useCallback, useEffect, useMemo, useState, type CSSProperties, type Rea
 import { ArrowUpRight, Copy, FileCode, Globe, HardDrive, Hourglass, RefreshCw, ShieldAlert, Sparkles } from 'lucide-react'
 import { artifacts, type Artifact, type Visibility } from '../api/artifacts'
 import { Drawer, KV, Section, btn } from '../components/k/HubBits'
+import { chipVars } from '../components/k/Chip'
 import { Empty } from '../components/k/Empty'
 import { usePoll } from '../hooks/usePoll'
 import type { ModuleViewProps } from '../lib/modules'
 
 const DAY = 86400
-const tone = (c: string, cs: string): CSSProperties => ({ ['--c' as string]: `var(${c})`, ['--cs' as string]: `var(${cs})` })
+const tone = chipVars
 
 const VIS: Record<Visibility, { label: string; style: CSSProperties }> = {
   public: { label: '公开', style: tone('--k-hot', '--k-hot-soft') },

@@ -4,6 +4,7 @@ import { useCallback, useState, type CSSProperties } from 'react'
 import { RefreshCw, Undo2 } from 'lucide-react'
 import { incidentsApi, type HealAction, type Incident, type TimelineStep } from '../api/incidents'
 import { Problem, Section, btn } from '../components/k/HubBits'
+import { CHIP_TONES, chipVars } from '../components/k/Chip'
 import { Empty } from '../components/k/Empty'
 import { usePoll } from '../hooks/usePoll'
 import { formatDurationMinutes as span, formatHm as hm, formatMonthDayTime as clock } from '../lib/time'
@@ -24,10 +25,10 @@ const MODE: Record<string, string> = { auto: '自动', suggest: '建议', owner:
 const STEP: Record<string, string> = { up: 'var(--k-ok)', degraded: 'var(--k-amber-ink)', down: 'var(--k-hot)', asleep: 'var(--k-ink-4)', unknown: 'var(--k-ink-3)' }
 
 const sevTone = (s: string): CSSProperties => s === 'critical'
-  ? { ['--c' as string]: 'var(--k-hot)', ['--cs' as string]: 'var(--k-hot-soft)' }
+  ? CHIP_TONES.hot
   : s === 'warning'
-    ? { ['--c' as string]: 'var(--k-amber-ink)', ['--cs' as string]: 'var(--k-amber-soft)' }
-    : { ['--c' as string]: 'var(--k-ink-3)', ['--cs' as string]: 'var(--k-line-soft)' }
+    ? CHIP_TONES.amber
+    : chipVars('--k-ink-3', '--k-line-soft')
 const SEV: Record<string, string> = { critical: '严重', warning: '警告', info: '提醒' }
 
 function Timeline({ steps }: { steps: TimelineStep[] }) {

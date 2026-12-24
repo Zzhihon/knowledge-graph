@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'r
 import { RefreshCw, Search } from 'lucide-react'
 import { servicesApi, type BudgetReq, type Fare, type RemoteService, type Service, type ServiceGroup, type ServiceIncident, type ServiceLog, type ServiceStatus } from '../api/services'
 import { Drawer, KV, Problem, Section, btn } from '../components/k/HubBits'
+import { CHIP_TONES, chipVars } from '../components/k/Chip'
 import { Empty } from '../components/k/Empty'
 import { usePoll } from '../hooks/usePoll'
 import { formatAgo as ago, formatMonthDayTime as clock } from '../lib/time'
@@ -31,10 +32,10 @@ const POLL_MS = 30_000
 
 const tone = (s: ServiceStatus | null): CSSProperties => {
   const [c, cs] = TONE[s ?? 'unknown']
-  return { ['--c' as string]: `var(${c})`, ['--cs' as string]: `var(${cs})` }
+  return chipVars(c, cs)
 }
-const hot: CSSProperties = { ['--c' as string]: 'var(--k-hot)', ['--cs' as string]: 'var(--k-hot-soft)' }
-const amber: CSSProperties = { ['--c' as string]: 'var(--k-amber-ink)', ['--cs' as string]: 'var(--k-amber-soft)' }
+const hot = CHIP_TONES.hot
+const amber = CHIP_TONES.amber
 
 function Pill({ status }: { status: ServiceStatus | null }) {
   return <span className="k-chip" style={tone(status)}>{STATUS[status ?? 'unknown']}</span>

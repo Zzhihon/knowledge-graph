@@ -1,5 +1,6 @@
 // Shared words, tones and cron helpers for the automation pages (中台, 规则与运行).
 import type { CSSProperties } from 'react'
+import { chipVars } from '../components/k/Chip'
 import type { HubState } from '../api/hub'
 
 export const STATE: Record<string, string> = {
@@ -19,7 +20,7 @@ const STATE_TONE: Record<string, [string, string]> = {
 }
 export const stateTone = (state: string): CSSProperties => {
   const [c, cs] = STATE_TONE[state] ?? ['--k-ink-4', '--k-line-soft']
-  return { ['--c' as string]: `var(${c})`, ['--cs' as string]: `var(${cs})` }
+  return chipVars(c, cs)
 }
 export const stateInk = (state: string) => `var(${(STATE_TONE[state] ?? ['--k-ink-4'])[0]})`
 

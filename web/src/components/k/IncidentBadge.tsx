@@ -1,5 +1,6 @@
 // The 异常 badge every page shows in its top-right corner, and the list of open incidents it opens.
 import { Siren } from 'lucide-react'
+import { Chip, chipVars } from './Chip'
 import { Drawer } from './HubBits'
 import { SEVERITY, severityTone, type Incident } from '../../lib/overview'
 import { formatAgo } from '../../lib/time'
@@ -34,7 +35,7 @@ export function IncidentDrawer({ items, error, onClose, onNavigate }: {
             <li key={x.id} className="k-card relative overflow-hidden px-5 py-3.5">
               <span aria-hidden className="absolute inset-y-0 left-0 w-[3px]" style={{ background: `var(${c})` }} />
               <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-k-ink4">
-                <span className="k-chip" style={{ ['--c' as string]: `var(${c})`, ['--cs' as string]: `var(${cs})` }}>{SEVERITY[x.severity] ?? x.severity}</span>
+                <Chip style={chipVars(c, cs)}>{SEVERITY[x.severity] ?? x.severity}</Chip>
                 <span className="k-mono">#{x.id}</span>
                 <span className="ml-auto">{formatAgo(x.opened_at)}开</span>
               </div>
