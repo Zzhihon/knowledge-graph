@@ -41,6 +41,10 @@ DAY = 86400
 
 # Worst first: breaks ties when an hour's rollup has as many of one status as another.
 _WORST_FIRST = ("down", "degraded", "unknown", "asleep", "up")
+# Steady quiescent statuses eligible for change-point coalescing when value/unit are absent.
+_COALESCE_STATUSES = frozenset({"up", "asleep"})
+# Volatile fields derived from `now - ps_etime` that jitter by +-1s without any real state change.
+_COALESCE_IGNORE_DETAIL_KEYS = frozenset({"started"})
 
 _MIGRATIONS: tuple[str, ...] = (
     f"""
@@ -123,6 +127,7 @@ class CompactResult:
     folded: int = 0  # rows replaced by hourly rollups
     buckets: int = 0  # rollup rows written
     dropped: int = 0  # rows older than the keep period
+    vacuumed: bool = False  # True when VACUUM reclaimed freelist pages
 
 
 def db_path(vault: Path) -> Path:
@@ -314,19 +319,77 @@ def list_resources(conn: sqlite3.Connection, *, kind: str | None = None, source:
 # ── signals ──
 
 
-def append_signals(conn: sqlite3.Connection, signals: Iterable[Signal]) -> int:
-    rows = []
+def _coalesce_signature(detail: dict[str, Any] | None) -> str | None:
+    if detail is None:
+        return None
+    normalized = {k: v for k, v in detail.items() if k not in _COALESCE_IGNORE_DETAIL_KEYS}
+    return _dumps(normalized)
+
+
+def _can_coalesce_signal(s: Signal) -> bool:
+    return (
+        s.samples == 0
+        and s.status in _COALESCE_STATUSES
+        and s.value is None
+        and s.unit is None
+    )
+
+
+def append_signals(
+    conn: sqlite3.Connection,
+    signals: Iterable[Signal],
+    *,
+    coalesce: bool = True,
+) -> int:
+    """Append signals, coalescing identical consecutive steady-state `up`/`asleep` readings.
+
+    Coalescing keeps the first reading of a steady run (the transition anchor) and advances the
+    timestamp of the second reading (the sliding heartbeat tip) in-place rather than inserting a
+    3rd+ identical row. Status transitions, non-quiescent states (`down`/`degraded`/`unknown`),
+    numeric measurements (`value is not None`), and any `detail` change (e.g. `pid` or `runs`)
+    are always inserted as distinct rows.
+    """
+    count = 0
     for s in signals:
         if s.status not in STATUSES:
             raise ValueError(f"信号状态 {s.status!r} 不在 {STATUSES} 里")
-        rows.append((s.resource_id, int(s.ts), s.status, s.value, s.unit, _dumps(s.detail),
-                     s.samples))
-    conn.executemany(
-        "INSERT INTO signal(resource_id, ts, status, value, unit, detail, samples)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?)",
-        rows,
-    )
-    return len(rows)
+        ts = int(s.ts)
+        raw_detail = _dumps(s.detail)
+        if coalesce and _can_coalesce_signal(s):
+            tail = conn.execute(
+                "SELECT rowid, ts, status, value, unit, detail, samples FROM signal"
+                " WHERE resource_id = ? ORDER BY ts DESC, rowid DESC LIMIT 2",
+                (s.resource_id,),
+            ).fetchall()
+            if len(tail) == 2:
+                tip, anchor = tail[0], tail[1]
+                sig = _coalesce_signature(s.detail)
+                if (
+                    tip["samples"] == 0
+                    and anchor["samples"] == 0
+                    and tip["status"] == s.status
+                    and anchor["status"] == s.status
+                    and tip["value"] is None
+                    and anchor["value"] is None
+                    and tip["unit"] is None
+                    and anchor["unit"] is None
+                    and anchor["ts"] <= tip["ts"] <= ts
+                    and _coalesce_signature(_loads(tip["detail"])) == sig
+                    and _coalesce_signature(_loads(anchor["detail"])) == sig
+                ):
+                    conn.execute(
+                        "UPDATE signal SET ts = ?, detail = ? WHERE rowid = ?",
+                        (ts, raw_detail, tip["rowid"]),
+                    )
+                    count += 1
+                    continue
+        conn.execute(
+            "INSERT INTO signal(resource_id, ts, status, value, unit, detail, samples)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (s.resource_id, ts, s.status, s.value, s.unit, raw_detail, s.samples),
+        )
+        count += 1
+    return count
 
 
 def _signal(row: sqlite3.Row) -> Signal:
@@ -376,14 +439,42 @@ def _rollup(resource_id: str, bucket: int, rows: list[Signal]) -> Signal:
                   sum(s.samples or 1 for s in rows))
 
 
-def compact(conn: sqlite3.Connection, *, now: int | None = None, raw_days: int = RAW_DAYS,
-            keep_days: int = KEEP_DAYS) -> CompactResult:
+def vacuum(conn: sqlite3.Connection) -> bool:
+    """Safely reclaim freed SQLite pages via WAL checkpoint + VACUUM.
+
+    Returns False without raising when called on an in-memory database, a read-only connection,
+    or while an outer transaction is active (SQLite forbids VACUUM inside a transaction).
+    """
+    if conn.in_transaction:
+        return False
+    if conn.execute("PRAGMA query_only").fetchone()[0]:
+        return False
+    db_list = conn.execute("PRAGMA database_list").fetchall()
+    main_file = next((row["file"] for row in db_list if row["name"] == "main"), "")
+    if not main_file:
+        return False
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.execute("VACUUM")
+    return True
+
+
+def compact(
+    conn: sqlite3.Connection,
+    *,
+    now: int | None = None,
+    raw_days: int = RAW_DAYS,
+    keep_days: int = KEEP_DAYS,
+    vacuum_after: bool = False,
+) -> CompactResult:
     """Fold raw signals older than `raw_days` into hourly rollups; drop rows older than `keep_days`.
 
     Only whole hours that ended before the cutoff are folded, so running it again (or every
     collect) changes nothing until another hour crosses the line. A rollup's status is the
     hour's most frequent status (ties go to the worse one); `detail.statuses` keeps the counts
     and `value` is the mean, with `detail.min` / `detail.max`.
+
+    Set `vacuum_after=True` when calling outside an outer transaction to reclaim disk space after
+    rows are folded or dropped.
     """
     now = _now(now)
     cutoff = now - raw_days * DAY
@@ -405,9 +496,11 @@ def compact(conn: sqlite3.Connection, *, now: int | None = None, raw_days: int =
                 (rid, bucket, bucket + HOUR))]
             conn.execute("DELETE FROM signal WHERE resource_id = ? AND ts >= ? AND ts < ?",
                          (rid, bucket, bucket + HOUR))
-            append_signals(conn, [_rollup(rid, bucket, rows)])
+            append_signals(conn, [_rollup(rid, bucket, rows)], coalesce=False)
             result.folded += len(rows)
             result.buckets += 1
+    if vacuum_after and (result.folded or result.dropped):
+        result.vacuumed = vacuum(conn)
     return result
 
 

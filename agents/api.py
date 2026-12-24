@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import APIRouter, Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
@@ -43,6 +43,7 @@ from agents.api_routes import (
     sync,
     url_ingest,
 )
+from agents.local_guard import require_local_api
 
 app = FastAPI(title="Knowledge Graph API", version="0.1.0")
 
@@ -54,36 +55,38 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Register API routers
-app.include_router(stats.router, prefix="/api")
-app.include_router(search.router, prefix="/api")
-app.include_router(quiz.router, prefix="/api")
-app.include_router(health.router, prefix="/api")
-app.include_router(graph.router, prefix="/api")
-app.include_router(export.router, prefix="/api")
-app.include_router(ingest.router, prefix="/api")
-app.include_router(sync.router, prefix="/api")
-app.include_router(conversations.router, prefix="/api")
-app.include_router(entries.router, prefix="/api")
-app.include_router(distill.router, prefix="/api")
-app.include_router(problems.router, prefix="/api")
-app.include_router(rss.router, prefix="/api")
-app.include_router(domains.router, prefix="/api")
-app.include_router(interview.router, prefix="/api")
-app.include_router(course_knowledge.router, prefix="/api")
-app.include_router(url_ingest.router, prefix="/api")
-app.include_router(integrate.router, prefix="/api")
-app.include_router(library.router, prefix="/api")
-app.include_router(plane.router, prefix="/api")
-app.include_router(hub.router, prefix="/api")
-app.include_router(eval_label.router, prefix="/api")
-app.include_router(artifacts.router, prefix="/api")
-app.include_router(egress.router, prefix="/api")
-app.include_router(services.router, prefix="/api")
-app.include_router(sessions.router, prefix="/api")
-app.include_router(overview.router, prefix="/api")
-app.include_router(incidents.router, prefix="/api")
-app.include_router(memory.router, prefix="/api")
+# Register all API routers behind the global loopback + same-origin guard.
+api_router = APIRouter(prefix="/api", dependencies=[Depends(require_local_api)])
+api_router.include_router(stats.router)
+api_router.include_router(search.router)
+api_router.include_router(quiz.router)
+api_router.include_router(health.router)
+api_router.include_router(graph.router)
+api_router.include_router(export.router)
+api_router.include_router(ingest.router)
+api_router.include_router(sync.router)
+api_router.include_router(conversations.router)
+api_router.include_router(entries.router)
+api_router.include_router(distill.router)
+api_router.include_router(problems.router)
+api_router.include_router(rss.router)
+api_router.include_router(domains.router)
+api_router.include_router(interview.router)
+api_router.include_router(course_knowledge.router)
+api_router.include_router(url_ingest.router)
+api_router.include_router(integrate.router)
+api_router.include_router(library.router)
+api_router.include_router(plane.router)
+api_router.include_router(hub.router)
+api_router.include_router(eval_label.router)
+api_router.include_router(artifacts.router)
+api_router.include_router(egress.router)
+api_router.include_router(services.router)
+api_router.include_router(sessions.router)
+api_router.include_router(overview.router)
+api_router.include_router(incidents.router)
+api_router.include_router(memory.router)
+app.include_router(api_router)
 
 # Serve vault Assets directly at /vault-assets (must precede frontend catch-all)
 try:

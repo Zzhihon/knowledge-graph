@@ -137,7 +137,7 @@ def evaluate(conn: sqlite3.Connection, new_signals: Mapping[str, int],
             continue
         width = max(r.window for r in rules)
         history = list_signals(conn, rid, limit=width + count - 1)
-        start = len(history) - count
+        start = max(0, len(history) - count)
         for r in rules:
             for i in range(start, len(history)):
                 current = get_open_incident(conn, rid, r.name)

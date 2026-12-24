@@ -45,7 +45,7 @@ hello
 """,
     )
 
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1:8765")
     config = SimpleNamespace(vault_path=tmp_path)
 
     with patch("agents.config.load_config", return_value=config):
