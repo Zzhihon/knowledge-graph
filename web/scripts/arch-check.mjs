@@ -11,11 +11,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const WEB_ROOT = path.resolve(__dirname, '..')
 const SRC_DIR = path.join(WEB_ROOT, 'src')
 const VIEWS_DIR = path.join(SRC_DIR, 'views')
-
-// Explicit temporary allowlist for sub-views mounted by a parent view until Wave 3 router unification.
-const ALLOWED_SUBVIEW_IMPORTS = new Map([
-  ['TopicExplorerView.tsx', new Set(['DomainDetailView.tsx'])],
-])
+const API_DIR = path.join(SRC_DIR, 'api')
 
 const SOURCE_EXTS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'])
 
@@ -33,8 +29,28 @@ function walkFiles(dir) {
   return out.sort()
 }
 
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  'return', 'case', 'throw', 'in', 'of', 'typeof', 'instanceof',
+  'delete', 'void', 'yield', 'await', 'new', 'else', 'do',
+])
+
+const REGEX_PRECEDING_PUNCT = new Set([
+  '(', '[', '{', '=', ',', ';', ':', '!', '&', '|', '?', '~', '+', '-', '*', '%', '^', '<', '>', '\n',
+])
+
+function canStartRegex(precedingText) {
+  const trimmed = precedingText.replace(/[ \t\r]+$/, '')
+  if (!trimmed) return true
+  const last = trimmed[trimmed.length - 1]
+  if (REGEX_PRECEDING_PUNCT.has(last)) return true
+  const wordMatch = trimmed.match(/([A-Za-z_$][\w$]*)$/)
+  if (wordMatch && REGEX_PRECEDING_KEYWORDS.has(wordMatch[1])) return true
+  return false
+}
+
 /**
- * Strip single-line and block comments while preserving line numbers (newlines kept intact).
+ * Strip single-line and block comments while preserving line numbers (newlines kept intact),
+ * respecting strings, template literals, and JavaScript/TypeScript regex literals.
  */
 function stripCommentsPreserveLines(source) {
   let result = ''
@@ -93,6 +109,35 @@ function stripCommentsPreserveLines(source) {
         i++
       }
       i += 2
+      continue
+    }
+
+    // Regex literal guard: consume until unescaped closing `/` (ignoring `/` inside `[...]`).
+    if (ch === '/' && next !== '/' && next !== '*' && canStartRegex(result)) {
+      result += ch
+      i++
+      let inClass = false
+      while (i < n) {
+        const rch = source[i]
+        if (rch === '\n') break
+        result += rch
+        if (rch === '\\' && i + 1 < n && source[i + 1] !== '\n') {
+          result += source[i + 1]
+          i += 2
+          continue
+        }
+        if (rch === '[') inClass = true
+        else if (rch === ']') inClass = false
+        else if (rch === '/' && !inClass) {
+          i++
+          while (i < n && /[a-z]/i.test(source[i])) {
+            result += source[i]
+            i++
+          }
+          break
+        }
+        i++
+      }
       continue
     }
 
@@ -157,58 +202,49 @@ const violations = []
 
 // ---------------------------------------------------------------------------
 // Rule 1: Zero imports from views/* inside any other views/*
-//         (except explicit Wave-3 sub-view allowlist)
 // ---------------------------------------------------------------------------
 const viewFiles = walkFiles(VIEWS_DIR)
-const referencedSubViews = new Set()
 
 for (const viewFile of viewFiles) {
-  const viewName = path.basename(viewFile)
-  const allowedTargets = ALLOWED_SUBVIEW_IMPORTS.get(viewName) ?? new Set()
   const content = fs.readFileSync(viewFile, 'utf8')
   for (const { specifier, line } of extractImports(content)) {
     const resolved = resolveRelativeImport(viewFile, specifier)
     if (!resolved) continue
     if (path.dirname(resolved) === VIEWS_DIR || resolved.startsWith(VIEWS_DIR + path.sep)) {
-      const targetName = path.basename(resolved)
-      if (allowedTargets.has(targetName)) {
-        referencedSubViews.add(targetName)
-      } else {
-        violations.push(
-          `${rel(viewFile)}:${line}: view-to-view import "${specifier}" is forbidden (move shared code to src/components/ or src/lib/)`,
-        )
-      }
+      violations.push(
+        `${rel(viewFile)}:${line}: view-to-view import "${specifier}" is forbidden (move shared code to src/components/ or src/lib/)`,
+      )
     }
   }
 }
 
 // ---------------------------------------------------------------------------
 // Rule 2: Zero orphan files in web/src/views/
-//         Every view file must be imported by App.tsx, lib/modules.ts, or an
-//         explicitly allowlisted parent view.
+//         Every top-level view file must be imported by App.tsx or lib/modules.ts.
 // ---------------------------------------------------------------------------
 const entryRegistries = [
   path.join(SRC_DIR, 'App.tsx'),
   path.join(SRC_DIR, 'lib', 'modules.ts'),
 ]
-const registeredViews = new Set(referencedSubViews)
+const registeredViews = new Set()
 
 for (const regFile of entryRegistries) {
   if (!fs.existsSync(regFile)) continue
   const content = fs.readFileSync(regFile, 'utf8')
   for (const { specifier } of extractImports(content)) {
     const resolved = resolveRelativeImport(regFile, specifier)
-    if (resolved && (path.dirname(resolved) === VIEWS_DIR || resolved.startsWith(VIEWS_DIR + path.sep))) {
+    if (resolved && path.dirname(resolved) === VIEWS_DIR) {
       registeredViews.add(path.basename(resolved))
     }
   }
 }
 
 for (const viewFile of viewFiles) {
+  if (path.dirname(viewFile) !== VIEWS_DIR) continue
   const viewName = path.basename(viewFile)
   if (!registeredViews.has(viewName)) {
     violations.push(
-      `${rel(viewFile)}:1: orphan view file — not imported by src/App.tsx, src/lib/modules.ts, or an allowlisted parent view`,
+      `${rel(viewFile)}:1: orphan view file — not imported by src/App.tsx or src/lib/modules.ts`,
     )
   }
 }
@@ -217,7 +253,6 @@ for (const viewFile of viewFiles) {
 // Rule 3: ZERO raw fetch() calls outside web/src/api/
 //         All HTTP/SSE transport must go through src/api/client.ts or src/api/sse.ts.
 // ---------------------------------------------------------------------------
-const API_DIR = path.join(SRC_DIR, 'api')
 const allSrcFiles = walkFiles(SRC_DIR)
 const RAW_FETCH_RE = /(?:(?<![.\w$])|\b(?:window|globalThis)\.)fetch\s*\(/g
 

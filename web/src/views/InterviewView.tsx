@@ -57,6 +57,7 @@ export default function InterviewView({ onPreviewEntry, genState, genActions }: 
   const [filterDifficulty, setFilterDifficulty] = useState('')
   const [filterTag, setFilterTag] = useState('')
   const [searchQuery, setSearchQuery] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
   const [page, setPage] = useState(1)
   const [totalPages, setTotalPages] = useState(1)
   const [total, setTotal] = useState(0)
@@ -82,7 +83,36 @@ export default function InterviewView({ onPreviewEntry, genState, genActions }: 
   const [practiceProject, setPracticeProject] = useState('')
   const [practiceCount, setPracticeCount] = useState(10)
 
-  const fetchData = useCallback(async () => {
+  // Debounce search input (250ms) so typing never fires per-keystroke requests.
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(searchQuery.trim()), 250)
+    return () => window.clearTimeout(timer)
+  }, [searchQuery])
+
+  // Static/aggregate metadata only loads on boot and when background generation completes.
+  const loadMetadata = useCallback(async () => {
+    try {
+      const [categoriesRes, statsRes, domainsRes, simulationRes] = await Promise.all([
+        get<InterviewCategoryInfo[]>('/interview/categories'),
+        get<InterviewStats>('/interview/stats'),
+        get<Array<{ key: string; label: string; icon: string; sub_domains: string[] }>>('/interview/domains'),
+        get<InterviewListResponse>('/interview/questions', {
+          page: '1',
+          page_size: '50',
+          tag: 'mock-simulation',
+        }),
+      ])
+      setCategories(categoriesRes)
+      setStats(statsRes)
+      setSkillDomains(domainsRes)
+      setSimulationSets(simulationRes.items)
+      setSimulationTotal(simulationRes.total)
+    } catch {
+      // backend may not be up
+    }
+  }, [])
+
+  const loadQuestions = useCallback(async (signal?: AbortSignal) => {
     setLoading(true)
     try {
       const params: Record<string, string> = {
@@ -93,42 +123,36 @@ export default function InterviewView({ onPreviewEntry, genState, genActions }: 
       if (filterProject) params.project = filterProject
       if (filterDifficulty) params.difficulty = filterDifficulty
       if (filterTag) params.tag = filterTag
-      if (searchQuery) params.search = searchQuery
+      if (debouncedSearch) params.search = debouncedSearch
 
-      const [questionsRes, categoriesRes, statsRes, domainsRes, simulationRes] = await Promise.all([
-        get<InterviewListResponse>('/interview/questions', params),
-        get<InterviewCategoryInfo[]>('/interview/categories'),
-        get<InterviewStats>('/interview/stats'),
-        get<Array<{ key: string; label: string; icon: string; sub_domains: string[] }>>('/interview/domains'),
-        get<InterviewListResponse>('/interview/questions', {
-          page: '1',
-          page_size: '50',
-          tag: 'mock-simulation',
-        }),
-      ])
+      const questionsRes = await get<InterviewListResponse>('/interview/questions', params, { signal })
       setQuestions(questionsRes.items)
       setTotalPages(questionsRes.total_pages)
       setTotal(questionsRes.total)
-      setCategories(categoriesRes)
-      setStats(statsRes)
-      setSkillDomains(domainsRes)
-      setSimulationSets(simulationRes.items)
-      setSimulationTotal(simulationRes.total)
-    } catch {
-      // backend may not be up
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return
     } finally {
-      setLoading(false)
+      if (!signal?.aborted) setLoading(false)
     }
-  }, [page, filterCategory, filterProject, filterDifficulty, filterTag, searchQuery])
+  }, [page, filterCategory, filterProject, filterDifficulty, filterTag, debouncedSearch])
 
-  useEffect(() => { fetchData() }, [fetchData])
+  useEffect(() => {
+    void loadMetadata()
+  }, [loadMetadata])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void loadQuestions(controller.signal)
+    return () => controller.abort()
+  }, [loadQuestions])
 
   // Auto-refresh when background generation completes
   useEffect(() => {
     if (genState.phase === 'complete') {
-      fetchData()
+      void loadMetadata()
+      void loadQuestions()
     }
-  }, [genState.phase]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [genState.phase, loadMetadata, loadQuestions])
 
   // Close generate modal on Escape
   useEffect(() => {

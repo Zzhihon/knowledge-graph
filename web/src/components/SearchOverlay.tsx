@@ -7,6 +7,7 @@ import { Search, X, Loader2, Workflow, FileText, LayoutGrid, Package } from 'luc
 import { get } from '../api/client'
 import { hub, type Rule } from '../api/hub'
 import { cronInfo } from '../lib/hub'
+import { artifactTarget } from '../lib/router'
 import { sectionOf, type Module } from '../lib/modules'
 import type { ArtifactSearchHit, ArtifactSearchResponse, TypeaheadResponse, TypeaheadResult } from '../types'
 
@@ -135,11 +136,7 @@ export default function SearchOverlay({ open, onClose, onSelectEntry, modules = 
 
   const choose = useCallback((h: Hit) => {
     if (h.kind === 'entry') onSelectEntry(h.entry.id)
-    else if (h.kind === 'artifact') {
-      // Same deep link as the overview: the artifact page opens this one.
-      history.replaceState(null, '', `#artifacts&open=${encodeURIComponent(h.artifact.id)}`)
-      onNavigate?.('artifacts')
-    }
+    else if (h.kind === 'artifact') onNavigate?.(artifactTarget(h.artifact.id))
     else if (h.kind === 'rule') onNavigate?.('rules')
     else onNavigate?.(h.page.id)
     onClose()

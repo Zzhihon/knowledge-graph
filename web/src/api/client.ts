@@ -196,7 +196,16 @@ function buildApiError(res: Response, raw: string, opts: RequestOptions): ApiErr
 export async function requestJson<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   const { res, raw } = await performRequest(path, opts)
   if (!res.ok) throw buildApiError(res, raw, opts)
-  return parseJsonSafe(raw) as T
+  if (!raw.trim()) return null as T
+  try {
+    return JSON.parse(raw) as T
+  } catch {
+    throw new ApiError({
+      status: res.status,
+      message: '服务端返回了非 JSON 响应',
+      body: raw,
+    })
+  }
 }
 
 export async function requestText(path: string, opts: RequestOptions = {}): Promise<string> {

@@ -1,22 +1,24 @@
 // Single source of truth for kg-web navigation: 4 groups, 10 top-level sections, and 27 leaf routes.
 // Leaf `module.id` values remain the URL hash & `onNavigate()` keys so every bookmark, deep link
 // (`#artifacts&open=...`, `#library&read=...`), and in-app jump stays 100% backward-compatible.
-import type { ComponentType } from 'react'
+import { lazy, type ComponentType } from 'react'
 import {
   Zap, List, LayoutGrid, FlaskConical, Search, Share2, Boxes, GitMerge, LayoutDashboard, AlertTriangle, Rss,
   Play, Library, Briefcase, GraduationCap, Inbox, Workflow, ClipboardCheck, Home, Server, Globe, Package,
   Siren, FolderKanban, FileText, Brain, Compass, ShieldCheck, BookOpen,
 } from 'lucide-react'
-import HubView from '../views/HubView'
-import RulesRunsView from '../views/RulesRunsView'
-import EvalLabelView from '../views/EvalLabelView'
-import MemoryView from '../views/MemoryView'
 import OverviewView from '../views/OverviewView'
-import ServicesView from '../views/ServicesView'
-import EgressView from '../views/EgressView'
-import InProgressView from '../views/InProgressView'
-import ArtifactsView from '../views/ArtifactsView'
-import IncidentsView from '../views/IncidentsView'
+import type { RouteState } from './router'
+
+const HubView = lazy(() => import('../views/HubView'))
+const RulesRunsView = lazy(() => import('../views/RulesRunsView'))
+const EvalLabelView = lazy(() => import('../views/EvalLabelView'))
+const MemoryView = lazy(() => import('../views/MemoryView'))
+const ServicesView = lazy(() => import('../views/ServicesView'))
+const EgressView = lazy(() => import('../views/EgressView'))
+const InProgressView = lazy(() => import('../views/InProgressView'))
+const ArtifactsView = lazy(() => import('../views/ArtifactsView'))
+const IncidentsView = lazy(() => import('../views/IncidentsView'))
 
 export const GROUPS = ['工作台', '知识', '管控', '学习'] as const
 export type Group = (typeof GROUPS)[number]
@@ -25,7 +27,11 @@ export type Group = (typeof GROUPS)[number]
 export const COLLAPSIBLE_GROUPS: ReadonlySet<Group> = new Set<Group>(['学习'])
 
 /** What a registered view may receive. Keep it this small so modules plug in without App changes. */
-export interface ModuleViewProps { onNavigate: (id: string) => void }
+export interface ModuleViewProps {
+  onNavigate: (id: string) => void
+  route?: RouteState
+  onRouteChange?: (patch: Partial<RouteState>) => void
+}
 
 export interface Section {
   id: string
