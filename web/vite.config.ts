@@ -6,6 +6,7 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': 'http://localhost:8765',
+      '/vault-assets': 'http://localhost:8765',
     },
   },
   build: {

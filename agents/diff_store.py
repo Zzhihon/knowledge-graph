@@ -97,7 +97,7 @@ class DiffStore:
             List of diff records sorted by timestamp descending.
         """
         result = self._db.query(
-            "SELECT * FROM entry_diff WHERE entry_id = $eid ORDER BY timestamp DESC LIMIT $lim;",
+            "SELECT * FROM entry_diff WHERE entry_id = $eid ORDER BY `timestamp` DESC LIMIT $lim;",
             {"eid": entry_id, "lim": limit},
         )
         return _extract_rows(result)
@@ -111,7 +111,7 @@ class DiffStore:
             The stored content string, or None if no record exists.
         """
         result = self._db.query(
-            "SELECT content FROM entry_diff WHERE entry_id = $eid ORDER BY timestamp DESC LIMIT 1;",
+            "SELECT content FROM entry_diff WHERE entry_id = $eid ORDER BY `timestamp` DESC LIMIT 1;",
             {"eid": entry_id},
         )
         rows = _extract_rows(result)
@@ -127,7 +127,7 @@ class DiffStore:
             total_deletions.
         """
         result = self._db.query(
-            "SELECT * FROM entry_diff WHERE entry_id = $eid ORDER BY timestamp DESC;",
+            "SELECT * FROM entry_diff WHERE entry_id = $eid ORDER BY `timestamp` DESC;",
             {"eid": entry_id},
         )
         rows = _extract_rows(result)

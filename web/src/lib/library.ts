@@ -8,6 +8,10 @@ export interface LibraryCard {
   status: string
   tags: string[]
   updated: string
+  /** Day the note is about: source.date, else updated, else created, else file mtime. */
+  date: string
+  /** Which of those fields the date came from; shown on the card. */
+  dateSource: 'source.date' | 'updated' | 'created' | 'mtime'
   summary: string
   diagram: boolean
   path: string

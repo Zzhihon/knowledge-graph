@@ -85,7 +85,21 @@ app.include_router(overview.router, prefix="/api")
 app.include_router(incidents.router, prefix="/api")
 app.include_router(memory.router, prefix="/api")
 
-# Serve built frontend in production (must be last so /api routes take priority)
+# Serve vault Assets directly at /vault-assets (must precede frontend catch-all)
+try:
+    from agents.config import load_config as _load_config
+
+    _vault_assets_dir = _load_config().vault_path / "Assets"
+except Exception:
+    _vault_assets_dir = Path(__file__).parent.parent / "Assets"
+if _vault_assets_dir.is_dir():
+    app.mount(
+        "/vault-assets",
+        StaticFiles(directory=str(_vault_assets_dir)),
+        name="vault-assets",
+    )
+
+# Serve built frontend in production (must be last so /api and /vault-assets routes take priority)
 _static_dir = Path(__file__).parent / "static"
 if _static_dir.is_dir():
     app.mount("/", StaticFiles(directory=str(_static_dir), html=True), name="frontend")
