@@ -56,7 +56,13 @@ AIHOT 读取失败只记录原因，不影响其余部分。
 `kg serve` 启动后打开 http://127.0.0.1:8765 ，默认是日报页。
 
 - **日报**：一句话总结、数字栏、"今天要你动手"、今日图解，下面按时间线排项目进展、新沉淀、实验和外部简报。
-- **知识库 / 项目 / 实验**：按板块筛选和全文搜索（按 `/` 聚焦搜索框），按更新日期分组。点开条目，在右侧阅读：Obsidian 提示框、`[[双链]]`、mermaid 图解都会画出来，底部可以一键在 Obsidian 里打开。
+- **知识库 / 项目 / 实验**：按板块筛选和全文搜索（按 `/` 聚焦搜索框），按**内容日期**分组（`source.date` → `updated` → `created` → 文件修改时间兜底）。11-06 整理 10 月会话写入的项目页会排在 10 月，而不是排在整理当天；内容日期与文件改动日期不同的卡片标「内容日期」。点开条目，在右侧阅读：Obsidian 提示框、`[[双链]]`、mermaid 图解都会画出来，底部可以一键在 Obsidian 里打开。
+
+## 补齐历史会话
+
+自动沉淀从 `start_date` 那天开始读，更早的会话不会自动进知识库。离线补齐用 `scripts/backfill_batches.py` 在内存里把起点提前（不改 `config.yaml`），一次生成一批；`scripts/backfill_distill.sh` 用本机普通 `claude`（默认 hy4）加 `kg-distill` 整理这批，写完 `result.md` 才生成下一批，所以不会积压、也不占用中台的回执通道。整理出的条目一律 `draft`，`source.date` 写会话当天；跑完用 `kg index update` 增量并入检索索引。离线补齐不是中台派发的活，**不会发 ask / notice**，有冲突只在 `result.md` 里记为待本人确认。
+
+候选会话按文件修改时间挑选，所以一批里可能混进最后一轮晚于 `start_date` 的会话。这部分归夜间沉淀：补齐删掉这些段，把共用的 `state.json` 游标退回到第一个删掉的字节，并把文件记进 `.kg/capture/backfill-exclude.json`，以后补齐不再读它。
 - 地址可以收藏：`#library`、`#projects`、`#read=<条目路径>`。
 
 界面配色和组件借用了 [AIHOT](https://github.com/KKKKhazix/AIHOT) 的设计（MIT），变量在 `web/src/styles/aihot.css`。`kg serve` 默认只监听本机；要让局域网访问，用 `--host 0.0.0.0`，但这样同一局域网里的设备都能读到知识库内容。
