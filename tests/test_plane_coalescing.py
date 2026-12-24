@@ -114,7 +114,9 @@ def test_coalesced_signals_preserve_exact_availability_and_compact_rollups(tmp_p
 
     signals = store.list_signals(conn, rid)
     assert queries_availability(signals) == pytest.approx(round(60 / 62, 4))
-    assert report_availability(conn, rid, T0, T0 + 3 * HOUR) == pytest.approx(60 / 62)
+    avail, total_samples = report_availability(conn, rid, T0, T0 + 3 * HOUR)
+    assert avail == pytest.approx(60 / 62)
+    assert total_samples == 62
 
     # Compact after 40 days: each hour folds into one rollup with exact total sample counts.
     res = store.compact(conn, now=T0 + 40 * DAY)
@@ -126,7 +128,9 @@ def test_coalesced_signals_preserve_exact_availability_and_compact_rollups(tmp_p
         (T0 + 2 * HOUR, "down", 2),
     ]
     assert queries_availability(rollups) == pytest.approx(round(60 / 62, 4))
-    assert report_availability(conn, rid, T0, T0 + 3 * HOUR) == pytest.approx(60 / 62)
+    avail_after, total_after = report_availability(conn, rid, T0, T0 + 3 * HOUR)
+    assert avail_after == pytest.approx(60 / 62)
+    assert total_after == 62
 
 
 def test_pid_or_runs_change_prevents_coalescing_so_flapping_is_preserved(tmp_path: Path) -> None:
