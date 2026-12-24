@@ -1,7 +1,8 @@
-import { useState, useEffect, useMemo, useCallback, type CSSProperties } from 'react'
+import { useState, useEffect, useMemo, useCallback } from 'react'
 import { ArrowLeft, Search, ArrowUpDown, ArrowDown, ArrowUp } from 'lucide-react'
 import { get } from '../api/client'
 import { useReader } from '../lib/library'
+import { chipVars } from '../components/k/Chip'
 import { Problem, Section, btn } from '../components/k/HubBits'
 import type { DomainOverview, DomainsOverviewResponse, EntryDetail } from '../types'
 
@@ -10,14 +11,12 @@ type SortDir = 'asc' | 'desc'
 
 interface DomainDetailViewProps {
   domainKey: string
+  initialDomain?: DomainOverview | null
   onBack: () => void
   onPreviewEntry?: (id: string) => void
 }
 
-const chipTone = (c: string, cs: string): CSSProperties => ({
-  ['--c' as string]: `var(${c})`,
-  ['--cs' as string]: `var(${cs})`,
-})
+const chipTone = chipVars
 
 const getMetricColor = (value: number): string => {
   if (value >= 0.7) return 'bg-k-ok'
@@ -31,10 +30,11 @@ const getMetricTextColor = (value: number): string => {
   return 'text-k-hot'
 }
 
-export default function DomainDetailView({ domainKey, onBack, onPreviewEntry }: DomainDetailViewProps) {
+export default function DomainDetailView({ domainKey, initialDomain, onBack, onPreviewEntry }: DomainDetailViewProps) {
   const { index, open } = useReader()
-  const [domain, setDomain] = useState<DomainOverview | null>(null)
-  const [loading, setLoading] = useState(true)
+  const hasInitial = initialDomain?.key === domainKey
+  const [domain, setDomain] = useState<DomainOverview | null>(hasInitial ? initialDomain : null)
+  const [loading, setLoading] = useState(!hasInitial)
   const [error, setError] = useState('')
   const [searchQuery, setSearchQuery] = useState('')
   const [sortKey, setSortKey] = useState<SortKey>('date')
@@ -60,6 +60,12 @@ export default function DomainDetailView({ domainKey, onBack, onPreviewEntry }: 
   }, [index, open, onPreviewEntry])
 
   useEffect(() => {
+    if (initialDomain?.key === domainKey) {
+      setDomain(initialDomain)
+      setError('')
+      setLoading(false)
+      return
+    }
     let cancelled = false
     const fetchDomainDetail = async () => {
       try {
@@ -79,7 +85,7 @@ export default function DomainDetailView({ domainKey, onBack, onPreviewEntry }: 
     }
     fetchDomainDetail()
     return () => { cancelled = true }
-  }, [domainKey])
+  }, [domainKey, initialDomain])
 
   const sortedEntries = useMemo(() => {
     const filtered = domain?.entries.filter((entry) =>

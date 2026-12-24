@@ -1,7 +1,8 @@
 // 总览: the first screen. From the top: what needs you, the health strip, today, in progress and
 // recent artifacts. Every block comes from /api/overview and fails on its own, with its reason.
-import type { CSSProperties, ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { ArrowRight, ArrowUpRight } from 'lucide-react'
+import { chipVars } from '../components/k/Chip'
 import { Section } from '../components/k/HubBits'
 import { Empty } from '../components/k/Empty'
 import { money } from '../lib/hub'
@@ -10,10 +11,11 @@ import {
   type ArtifactCard, type AttentionItem, type Block, type Failed, type Overview, type Pill, type ProjectCard,
 } from '../lib/overview'
 import { usePoll } from '../hooks/usePoll'
+import { artifactTarget } from '../lib/router'
 import { formatAgo } from '../lib/time'
 
 type Nav = (id: string) => void
-const vars = (c: string, cs: string): CSSProperties => ({ ['--c' as string]: `var(${c})`, ['--cs' as string]: `var(${cs})` })
+const vars = chipVars
 
 const URGENCY: Record<AttentionItem['urgency'], { label: string; c: string; cs: string }> = {
   critical: { label: '严重事故', c: '--k-hot', cs: '--k-hot-soft' },
@@ -225,8 +227,7 @@ const ADAPTER: Record<string, string> = { orca: 'Orca', claude: 'Claude Artifact
 
 function ArtifactRow({ a, onNavigate }: { a: ArtifactCard; onNavigate: Nav }) {
   const vis = a.visibility ? VISIBILITY[a.visibility] : undefined
-  // #artifacts&open=<id> makes the artifact page open this one; App keeps the hash until it renders.
-  const open = () => { history.replaceState(null, '', `#artifacts&open=${encodeURIComponent(a.id)}`); onNavigate('artifacts') }
+  const open = () => onNavigate(artifactTarget(a.id))
   const flagged = a.expired || a.public_sensitive
   return (
     <li>

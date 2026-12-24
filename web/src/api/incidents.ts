@@ -1,7 +1,8 @@
 // The 事故 page's endpoints (agents/api_routes/incidents.py). Times are Unix seconds.
 import { get, post } from './client'
+import type { IncidentSeverity, IncidentSummary } from '../types/incident'
 
-export type Severity = 'info' | 'warning' | 'critical'
+export type Severity = IncidentSeverity
 
 export interface TimelineStep { from: string; to: string; status: string; count: number; reasons: string[] }
 
@@ -20,14 +21,10 @@ export interface HealAction {
   undoable: boolean
 }
 
-export interface Incident {
-  id: number
-  rule: string
+export interface Incident extends IncidentSummary {
   resource_id: string
   resource_name: string
   severity: Severity
-  summary: string
-  opened_at: number
   closed_at: number | null
   started_at: number | null
   minutes: number

@@ -6,6 +6,7 @@ import { ArrowUpRight, Check, Copy, GitBranch, TerminalSquare } from 'lucide-rea
 import { plane, type PlaneProject, type PlaneSession, type Stage } from '../api/plane'
 import { useReader } from '../lib/library'
 import { Drawer, KV, Problem, Section, btn } from '../components/k/HubBits'
+import { chipVars } from '../components/k/Chip'
 import { Empty } from '../components/k/Empty'
 import { usePoll } from '../hooks/usePoll'
 import { formatAgo as ago, formatMonthDayTime as when } from '../lib/time'
@@ -25,7 +26,7 @@ const SOURCE: Record<string, string> = { claude: 'Claude', codex: 'Codex' }
 
 const tone = (stage: Stage) => {
   const [c, cs] = STAGE_TONE[stage] ?? STAGE_TONE.done
-  return { ['--c' as string]: `var(${c})`, ['--cs' as string]: `var(${cs})` }
+  return chipVars(c, cs)
 }
 
 function CopyResume({ command, compact }: { command: string; compact?: boolean }) {

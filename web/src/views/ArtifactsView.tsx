@@ -4,11 +4,13 @@ import { useCallback, useEffect, useMemo, useState, type CSSProperties, type Rea
 import { ArrowUpRight, Copy, FileCode, Globe, HardDrive, Hourglass, RefreshCw, ShieldAlert, Sparkles } from 'lucide-react'
 import { artifacts, type Artifact, type Visibility } from '../api/artifacts'
 import { Drawer, KV, Section, btn } from '../components/k/HubBits'
+import { chipVars } from '../components/k/Chip'
 import { Empty } from '../components/k/Empty'
 import { usePoll } from '../hooks/usePoll'
+import type { ModuleViewProps } from '../lib/modules'
 
 const DAY = 86400
-const tone = (c: string, cs: string): CSSProperties => ({ ['--c' as string]: `var(${c})`, ['--cs' as string]: `var(${cs})` })
+const tone = chipVars
 
 const VIS: Record<Visibility, { label: string; style: CSSProperties }> = {
   public: { label: '公开', style: tone('--k-hot', '--k-hot-soft') },
@@ -162,23 +164,35 @@ function Detail({ a, now, onClose }: { a: Artifact; now: number; onClose: () => 
 type Group = 'project' | 'time'
 type Filter = 'all' | 'attention' | 'public'
 
-export default function ArtifactsView() {
+export default function ArtifactsView({ route, onRouteChange }: ModuleViewProps) {
   const loadArtifacts = useCallback(() => artifacts.list(), [])
   const { data, error, at, refresh } = usePoll(loadArtifacts, 60_000)
   const [group, setGroup] = useState<Group>('project')
   const [filter, setFilter] = useState<Filter>('all')
   const [open, setOpen] = useState<Artifact | null>(null)
   const now = (at?.getTime() ?? Date.now()) / 1000
-  // #artifacts&open=<resource id> opens that artifact, so the home page can link straight to one.
-  const [wanted, setWanted] = useState(() => decodeURIComponent(location.hash.match(/[#&]open=([^&]+)/)?.[1] ?? ''))
+  const wanted = route?.open ?? ''
 
   const items = data?.items ?? []
   useEffect(() => {
-    if (!wanted || !data) return
+    if (!wanted) {
+      setOpen(null)
+      return
+    }
+    if (!data) return
     const hit = data.items.find((a) => a.id === wanted)
     if (hit) setOpen(hit)
-    setWanted('')
   }, [wanted, data])
+
+  const openArtifact = useCallback((a: Artifact) => {
+    setOpen(a)
+    onRouteChange?.({ open: a.id })
+  }, [onRouteChange])
+
+  const closeArtifact = useCallback(() => {
+    setOpen(null)
+    onRouteChange?.({ open: null })
+  }, [onRouteChange])
   const needs = (a: Artifact) => a.incidents.length > 0 || !!a.sensitive
   const counts = useMemo(() => ({
     all: items.length,
@@ -249,12 +263,12 @@ export default function ArtifactsView() {
       {groups.map(([key, list]) => (
         <Section key={key} title={key} aside={`${list.length} 个`}>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {list.map((a) => <Card key={a.id} a={a} now={now} onOpen={() => setOpen(a)} />)}
+            {list.map((a) => <Card key={a.id} a={a} now={now} onOpen={() => openArtifact(a)} />)}
           </div>
         </Section>
       ))}
 
-      {open && <Detail a={open} now={now} onClose={() => setOpen(null)} />}
+      {open && <Detail a={open} now={now} onClose={closeArtifact} />}
     </div>
   )
 }

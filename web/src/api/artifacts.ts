@@ -1,11 +1,12 @@
 // The artifact center's /api/artifacts: what `kg plane collect artifacts` recorded, and the
 // sandboxed preview of a local file inside the registered folders.
 import { get } from './client'
+import type { IncidentSummary } from '../types/incident'
 
 export type Visibility = 'public' | 'private' | 'local'
 
 export interface ArtifactHit { kind: string; label: string; count: number; samples: string[] }
-export interface ArtifactIncident { id: number; rule: string; severity: 'info' | 'warning' | 'critical' | string; summary: string; opened_at: number }
+export type ArtifactIncident = IncidentSummary
 
 export interface ArtifactAttrs {
   title: string

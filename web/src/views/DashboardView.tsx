@@ -1,6 +1,7 @@
-import { useEffect, useState, type CSSProperties } from 'react'
+import { useEffect, useState } from 'react'
 import { BookOpen, Brain, Code2, Search, Play } from 'lucide-react'
 import RecentFeedCarousel from '../components/RecentFeedCarousel'
+import { chipVars } from '../components/k/Chip'
 import { Problem, Section, btn, btnPrimary } from '../components/k/HubBits'
 import { get } from '../api/client'
 import type { Stats } from '../types'
@@ -10,10 +11,7 @@ interface Props {
   onPreviewEntry: (id: string) => void
 }
 
-const tone = (c: string, cs: string): CSSProperties => ({
-  ['--c' as string]: `var(${c})`,
-  ['--cs' as string]: `var(${cs})`,
-})
+const tone = chipVars
 
 export default function DashboardView({ setActiveTab, onPreviewEntry }: Props) {
   const [stats, setStats] = useState<Stats | null>(null)

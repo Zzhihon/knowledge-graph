@@ -103,6 +103,27 @@ test('requestJson wraps network errors in ApiError with status 0 and preserves A
   )
 })
 
+test('requestJson throws ApiError when a 200 OK response contains invalid non-JSON text', async () => {
+  globalThis.fetch = async () => new Response('<html>not json</html>', {
+    status: 200,
+    headers: { 'Content-Type': 'text/html' },
+  })
+
+  await assert.rejects(
+    () => requestJson('/overview'),
+    (err) => {
+      assert.ok(err instanceof ApiError)
+      assert.equal(err.status, 200)
+      assert.equal(err.message, '服务端返回了非 JSON 响应')
+      assert.equal(err.body, '<html>not json</html>')
+      return true
+    },
+  )
+
+  globalThis.fetch = async () => new Response(null, { status: 204 })
+  assert.equal(await requestJson('/empty'), null)
+})
+
 test('requestText returns raw text and surfaces plain-text error bodies', async () => {
   globalThis.fetch = async () => new Response('plain ok text', { status: 200 })
   assert.equal(await requestText('/raw'), 'plain ok text')

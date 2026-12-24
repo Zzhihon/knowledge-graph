@@ -2,16 +2,12 @@ import { useState, useEffect, useRef, type CSSProperties } from 'react'
 import { ArrowLeft, ArrowUpRight, Timer, ChevronLeft, ChevronRight, CheckCircle2, Play } from 'lucide-react'
 import { post } from '../api/client'
 import Markdown from '../components/k/Markdown'
+import { chipVars } from '../components/k/Chip'
 import { Problem, Section, btn, btnPrimary } from '../components/k/HubBits'
 import { formatClock } from '../lib/time'
 import type { ExamPaper, ScoreResult } from '../types'
 
 type ExamState = 'setup' | 'playing' | 'review' | 'finished'
-
-const chipVars = (c: string, cs: string): CSSProperties => ({
-  ['--c' as string]: `var(${c})`,
-  ['--cs' as string]: `var(${cs})`,
-})
 
 const DIFFICULTY_TONE: Record<string, CSSProperties> = {
   easy: chipVars('--k-ok', '--k-ok-soft'),

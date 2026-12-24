@@ -1,10 +1,11 @@
-import { useState, useEffect, useCallback, type CSSProperties } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import {
   Play, Pause, CheckCircle, XCircle, Loader2, FileText,
   ChevronDown, ChevronRight, Plus, GitMerge, SkipForward, Search,
   ChevronLeft, ChevronRight as ChevronRightIcon, FolderOpen, RotateCcw,
 } from 'lucide-react'
 import { get } from '../api/client'
+import { chipVars } from '../components/k/Chip'
 import { Problem, Section, btn, btnPrimary, field } from '../components/k/HubBits'
 import type { CourseProcessState, CourseProcessActions } from '../hooks/useCourseProcess'
 import type { CourseEntryListResponse, CourseEntryItem } from '../types'
@@ -14,11 +15,6 @@ interface Props {
   processState: CourseProcessState
   processActions: CourseProcessActions
 }
-
-const chipVars = (c: string, cs: string): CSSProperties => ({
-  ['--c' as string]: `var(${c})`,
-  ['--cs' as string]: `var(${cs})`,
-})
 
 export default function CourseKnowledgeView({ onPreviewEntry, processState, processActions }: Props) {
   const { files, filesLoaded, stats, phase, fileResults, summary, totalFiles, error } = processState

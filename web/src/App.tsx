@@ -1,64 +1,57 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { Suspense, lazy, useState, useEffect, useCallback, useRef } from 'react'
 import NavSidebar from './components/k/NavSidebar'
 import SectionBar from './components/k/SectionBar'
-import ReaderSheet from './components/k/ReaderSheet'
-import DailyView from './views/DailyView'
-import LibraryView from './views/LibraryView'
-import SeriesView from './views/SeriesView'
+import { Empty } from './components/k/Empty'
 import { IncidentBadge, IncidentDrawer } from './components/k/IncidentBadge'
 import { MODULES, moduleOf, resolve, sectionOf } from './lib/modules'
+import { formatHash, parseHash, resolveNavigationTarget, type RouteState } from './lib/router'
 import { fetchOpenIncidents } from './lib/overview'
 import { usePoll } from './hooks/usePoll'
 import { ReaderContext, fetchOverview, type LibraryOverview } from './lib/library'
 import { useTheme } from './lib/theme'
-import ExportModal from './components/ExportModal'
-import IngestModal from './components/IngestModal'
 import SearchOverlay from './components/SearchOverlay'
-import DashboardView from './views/DashboardView'
-import AskView from './views/AskView'
-import QuizView from './views/QuizView'
-import HealthView from './views/HealthView'
-import GraphView from './views/GraphView'
-import ProblemBankView from './views/ProblemBankView'
-import ExamView from './views/ExamView'
-import RSSView from './views/RSSView'
-import NetworkGraphView from './views/NetworkGraphView'
-import TopicExplorerView from './views/TopicExplorerView'
-import InterviewView from './views/InterviewView'
-import CourseKnowledgeView from './views/CourseKnowledgeView'
-import IntegrationPanel from './components/IntegrationPanel'
 import { useRSSPull } from './hooks/useRSSPull'
 import { useInterviewGenerate } from './hooks/useInterviewGenerate'
 import { useCourseProcess } from './hooks/useCourseProcess'
 import { useIntegrate } from './hooks/useIntegrate'
 import { get, post, del } from './api/client'
 import { Menu, Search } from 'lucide-react'
-import type { SyncResult, ConversationListItem, ExamPaper, EntryDetail } from './types'
+import type { SyncResult, ConversationListItem, ExamPaper, EntryDetail, DomainOverview } from './types'
 
-// Single unified reading shell for all views. Section/group definitions live in lib/modules.ts.
-const tabFromHash = () => {
-  const raw = location.hash.slice(1).split('&')[0].replace(/^read=.*/, '')
-  return resolve(raw)
-}
+// Route-level & overlay code splitting keeps heavy views (d3, markdown, editors) out of initial boot.
+const DailyView = lazy(() => import('./views/DailyView'))
+const LibraryView = lazy(() => import('./views/LibraryView'))
+const SeriesView = lazy(() => import('./views/SeriesView'))
+const DashboardView = lazy(() => import('./views/DashboardView'))
+const AskView = lazy(() => import('./views/AskView'))
+const QuizView = lazy(() => import('./views/QuizView'))
+const HealthView = lazy(() => import('./views/HealthView'))
+const GraphView = lazy(() => import('./views/GraphView'))
+const ProblemBankView = lazy(() => import('./views/ProblemBankView'))
+const ExamView = lazy(() => import('./views/ExamView'))
+const RSSView = lazy(() => import('./views/RSSView'))
+const NetworkGraphView = lazy(() => import('./views/NetworkGraphView'))
+const TopicExplorerView = lazy(() => import('./views/TopicExplorerView'))
+const DomainDetailView = lazy(() => import('./views/DomainDetailView'))
+const InterviewView = lazy(() => import('./views/InterviewView'))
+const CourseKnowledgeView = lazy(() => import('./views/CourseKnowledgeView'))
 
-const hashParam = (key: string): string | null => {
-  const raw = location.hash.match(new RegExp(`(?:^|[#&])${key}=([^&]+)`))?.[1]
-  if (!raw) return null
-  try {
-    return decodeURIComponent(raw) || null
-  } catch {
-    return raw || null
-  }
-}
+const ReaderSheet = lazy(() => import('./components/k/ReaderSheet'))
+const ExportModal = lazy(() => import('./components/ExportModal'))
+const IngestModal = lazy(() => import('./components/IngestModal'))
+const IntegrationPanel = lazy(() => import('./components/IntegrationPanel'))
+
+const viewFallback = <Empty>加载中…</Empty>
 
 export default function App() {
-  // #library, #memory, #ops … opens that leaf or section; #read=<path> opens ReaderSheet.
-  const [activeTab, setActiveTab] = useState(tabFromHash)
   const lastBySection = useRef<Record<string, string>>({})
+  const resolveTab = useCallback((raw: string) => resolve(raw, lastBySection.current), [])
+
+  // Single canonical route state (#tab&doc=...&open=...&domain=...&read=...).
+  const [route, setRoute] = useState<RouteState>(() => parseHash(location.hash, resolve))
+  const [cachedDomain, setCachedDomain] = useState<DomainOverview | null>(null)
   const [theme, setTheme] = useTheme()
   const [overview, setOverview] = useState<LibraryOverview>({ counts: {}, index: {}, dailies: [] })
-  const [readerPath, setReaderPath] = useState<string | null>(() => hashParam('read'))
-  const [seriesDocPath, setSeriesDocPath] = useState<string | null>(() => hashParam('doc'))
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try { return localStorage.getItem('kg-sidebar-collapsed') === '1' } catch { return false }
   })
@@ -76,29 +69,50 @@ export default function App() {
     })
   }, [])
 
+  const updateRoute = useCallback((patch: Partial<RouteState>) => {
+    setRoute((prev) => {
+      const nextTab = patch.tab !== undefined ? resolveTab(patch.tab) : prev.tab
+      return {
+        tab: nextTab,
+        read: patch.read !== undefined ? patch.read : prev.read,
+        doc: nextTab === 'series' ? (patch.doc !== undefined ? patch.doc : prev.doc) : null,
+        open: nextTab === 'artifacts' ? (patch.open !== undefined ? patch.open : prev.open) : null,
+        domain: nextTab === 'topics' ? (patch.domain !== undefined ? patch.domain : prev.domain) : null,
+      }
+    })
+  }, [resolveTab])
+
   useEffect(() => {
     const onHashChange = () => {
-      setActiveTab(tabFromHash())
-      setReaderPath(hashParam('read'))
-      setSeriesDocPath(hashParam('doc'))
+      setRoute(parseHash(location.hash, resolveTab))
     }
     window.addEventListener('hashchange', onHashChange)
     return () => window.removeEventListener('hashchange', onHashChange)
-  }, [])
+  }, [resolveTab])
 
   useEffect(() => {
-    const sec = sectionOf(activeTab)
-    const mod = moduleOf(activeTab)
+    const sec = sectionOf(route.tab)
+    const mod = moduleOf(route.tab)
     if (!mod?.hidden) {
-      lastBySection.current[sec.id] = activeTab
+      lastBySection.current[sec.id] = route.tab
     }
-    const hash = [
-      activeTab,
-      activeTab === 'series' && seriesDocPath && `doc=${encodeURIComponent(seriesDocPath)}`,
-      readerPath && `read=${encodeURIComponent(readerPath)}`,
-    ].filter(Boolean).join('&')
-    history.replaceState(null, '', `#${hash}`)
-  }, [activeTab, readerPath, seriesDocPath])
+    const nextHash = formatHash(route)
+    if (location.hash !== nextHash) {
+      history.replaceState(null, '', nextHash)
+    }
+  }, [route])
+
+  const activeTab = route.tab
+  const readerPath = route.read
+  const seriesDocPath = route.doc
+
+  const setReaderPath = useCallback((path: string | null) => {
+    updateRoute({ read: path })
+  }, [updateRoute])
+
+  const setSeriesDocPath = useCallback((path: string | null) => {
+    updateRoute({ doc: path })
+  }, [updateRoute])
 
   const [isExportOpen, setIsExportOpen] = useState(false)
   const [isIngestOpen, setIsIngestOpen] = useState(false)
@@ -108,11 +122,11 @@ export default function App() {
   const [isIncidentsOpen, setIsIncidentsOpen] = useState(false)
   const incidents = usePoll(fetchOpenIncidents)
 
-  // Every in-app link (leaf id, section id, or alias) goes through here.
-  const navigate = useCallback((id: string) => {
+  // Every in-app link (leaf id, section id, alias, or `#tab&param=...` deep-link) goes through here.
+  const navigate = useCallback((target: string) => {
     setIsMenuOpen(false)
-    setActiveTab(resolve(id, lastBySection.current))
-  }, [])
+    setRoute((prev) => resolveNavigationTarget(prev, target, resolveTab))
+  }, [resolveTab])
 
   const [conversations, setConversations] = useState<ConversationListItem[]>([])
   const [currentConversationId, setCurrentConversationId] = useState<string | null>(null)
@@ -125,6 +139,11 @@ export default function App() {
   const [integrateState, integrateActions] = useIntegrate()
   const [isIntegratePanelOpen, setIsIntegratePanelOpen] = useState(false)
 
+  const refreshOverview = useCallback(() => {
+    // Best-effort background warmup; individual views fetch their own primary data and show errors.
+    fetchOverview().then(setOverview).catch(() => {})
+  }, [])
+
   const refreshConversations = useCallback(async () => {
     try {
       const list = await get<ConversationListItem[]>('/conversations')
@@ -134,15 +153,17 @@ export default function App() {
     }
   }, [])
 
+  // Fetch vault overview once on boot (and refresh explicitly on sync/ingest/integrate), never per tab switch.
   useEffect(() => {
+    refreshOverview()
     refreshConversations()
-  }, [refreshConversations])
+  }, [refreshOverview, refreshConversations])
 
-  // Always keep overview index warm so ReaderSheet resolves any entry id across every view.
   useEffect(() => {
-    // Best-effort background warmup; individual views fetch their own primary data and show errors.
-    fetchOverview().then(setOverview).catch(() => {})
-  }, [activeTab])
+    if (integrateState.phase === 'complete') {
+      refreshOverview()
+    }
+  }, [integrateState.phase, refreshOverview])
 
   // Open an entry in the unified ReaderSheet from an entry id (O(1) via overview index, fallback to /entries/:id).
   const openEntryById = useCallback((entryId: string) => {
@@ -156,7 +177,7 @@ export default function App() {
         if (entry?.relative_path) setReaderPath(entry.relative_path)
       })
       .catch(() => {})
-  }, [overview.index])
+  }, [overview.index, setReaderPath])
 
   // Global Cmd+K / Ctrl+K shortcut to toggle search overlay
   useEffect(() => {
@@ -172,12 +193,12 @@ export default function App() {
 
   const handleSelectConversation = (id: string) => {
     setCurrentConversationId(id)
-    setActiveTab('ask')
+    navigate('ask')
   }
 
   const handleNewConversation = () => {
     setCurrentConversationId(null)
-    setActiveTab('ask')
+    navigate('ask')
   }
 
   const handleDeleteConversation = async (id: string) => {
@@ -205,7 +226,7 @@ export default function App() {
     try {
       const result = await post<SyncResult>('/sync', { full: false })
       setSyncResult(result)
-      fetchOverview().then(setOverview).catch(() => {})
+      refreshOverview()
       setTimeout(() => setSyncResult(null), 5000)
     } catch (err) {
       setSyncError(err instanceof Error ? err.message : '同步失败')
@@ -247,7 +268,7 @@ export default function App() {
     if (!current) return null
     if (current.view) {
       const View = current.view
-      return <View onNavigate={navigate} />
+      return <View onNavigate={navigate} route={route} onRouteChange={updateRoute} />
     }
     switch (activeTab) {
       case 'daily': return <DailyView dailies={overview.dailies} />
@@ -293,7 +314,21 @@ export default function App() {
           processActions={courseProcessActions}
         />
       )
-      case 'topics': return <TopicExplorerView onPreviewEntry={openEntryById} />
+      case 'topics': return route.domain ? (
+        <DomainDetailView
+          domainKey={route.domain}
+          initialDomain={cachedDomain?.key === route.domain ? cachedDomain : null}
+          onBack={() => updateRoute({ domain: null })}
+          onPreviewEntry={openEntryById}
+        />
+      ) : (
+        <TopicExplorerView
+          onSelectDomain={(domain) => {
+            setCachedDomain(domain)
+            updateRoute({ domain: domain.key })
+          }}
+        />
+      )
       case 'rss': return <RSSView pullState={rssPullState} pullActions={rssPullActions} />
       default: return null
     }
@@ -328,30 +363,34 @@ export default function App() {
 
           {activeTab === 'network' ? (
             <div className="min-h-0 flex-1 overflow-hidden">
-              <NetworkGraphView onPreviewEntry={openEntryById} />
+              <Suspense fallback={viewFallback}>
+                <NetworkGraphView onPreviewEntry={openEntryById} />
+              </Suspense>
             </div>
           ) : activeTab === 'series' ? (
             <div className="min-h-0 flex-1 overflow-hidden">
-              <SeriesView
-                index={overview.index}
-                selectedPath={seriesDocPath}
-                onSelectPath={setSeriesDocPath}
-                onOpenExternal={setReaderPath}
-                mainSidebarCollapsed={sidebarCollapsed}
-                onSetMainSidebarCollapsed={setSidebarCollapsedPersisted}
-                badge={badge()}
-              />
+              <Suspense fallback={viewFallback}>
+                <SeriesView
+                  index={overview.index}
+                  selectedPath={seriesDocPath}
+                  onSelectPath={setSeriesDocPath}
+                  onOpenExternal={setReaderPath}
+                  mainSidebarCollapsed={sidebarCollapsed}
+                  onSetMainSidebarCollapsed={setSidebarCollapsedPersisted}
+                  badge={badge()}
+                />
+              </Suspense>
             </div>
           ) : activeTab === 'ask' ? (
             <div className="min-h-0 flex-1 overflow-hidden px-4 py-4 sm:px-10 sm:py-5">
               <div className="mx-auto flex h-full w-full max-w-[1180px] flex-col">
-                {renderPage()}
+                <Suspense fallback={viewFallback}>{renderPage()}</Suspense>
               </div>
             </div>
           ) : (
             <div className="min-h-0 flex-1 overflow-y-auto scroll-smooth">
               <div className="px-4 pb-12 pt-4 sm:px-10 sm:pt-6">
-                {renderPage()}
+                <Suspense fallback={viewFallback}>{renderPage()}</Suspense>
               </div>
             </div>
           )}
@@ -393,18 +432,38 @@ export default function App() {
           </div>
         )}
 
-        {isExportOpen && <ExportModal onClose={() => setIsExportOpen(false)} />}
-        {isIngestOpen && (
-          <IngestModal
-            onClose={() => setIsIngestOpen(false)}
-            onIngestComplete={(entryIds) => {
-              if (entryIds.length > 0) {
-                integrateActions.start(entryIds)
-                setIsIntegratePanelOpen(true)
-              }
-            }}
-          />
-        )}
+        <Suspense fallback={null}>
+          {isExportOpen && <ExportModal onClose={() => setIsExportOpen(false)} />}
+          {isIngestOpen && (
+            <IngestModal
+              onClose={() => setIsIngestOpen(false)}
+              onIngestComplete={(entryIds) => {
+                refreshOverview()
+                if (entryIds.length > 0) {
+                  integrateActions.start(entryIds)
+                  setIsIntegratePanelOpen(true)
+                }
+              }}
+            />
+          )}
+          {(isIntegratePanelOpen || integrateState.phase !== 'idle') && (
+            <IntegrationPanel
+              state={integrateState}
+              actions={integrateActions}
+              onClose={() => setIsIntegratePanelOpen(false)}
+            />
+          )}
+          {readerPath && (
+            <ReaderSheet
+              path={readerPath}
+              onClose={() => setReaderPath(null)}
+              onOpenInSeries={(path) => {
+                setRoute((prev) => ({ ...prev, tab: 'series', doc: path, read: null, open: null, domain: null }))
+              }}
+            />
+          )}
+        </Suspense>
+
         <SearchOverlay
           open={isSearchOpen}
           onClose={() => setIsSearchOpen(false)}
@@ -415,24 +474,6 @@ export default function App() {
         {isIncidentsOpen && (
           <IncidentDrawer items={incidents.data?.items ?? []} error={incidents.error}
             onClose={() => setIsIncidentsOpen(false)} onNavigate={navigate} />
-        )}
-        {(isIntegratePanelOpen || integrateState.phase !== 'idle') && (
-          <IntegrationPanel
-            state={integrateState}
-            actions={integrateActions}
-            onClose={() => setIsIntegratePanelOpen(false)}
-          />
-        )}
-        {readerPath && (
-          <ReaderSheet
-            path={readerPath}
-            onClose={() => setReaderPath(null)}
-            onOpenInSeries={(path) => {
-              setReaderPath(null)
-              setSeriesDocPath(path)
-              navigate('series')
-            }}
-          />
         )}
       </div>
     </ReaderContext.Provider>

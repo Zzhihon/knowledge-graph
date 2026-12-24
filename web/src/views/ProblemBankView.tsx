@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef, type CSSProperties } from 'react'
 import { Loader2, ChevronLeft, ChevronRight, Search, Play, Sparkles, Check } from 'lucide-react'
 import { get, post } from '../api/client'
+import { chipVars } from '../components/k/Chip'
 import { Problem, Section, btn, btnPrimary, field } from '../components/k/HubBits'
 import type { ProblemListItem, ProblemListResponse, PatternInfo, ProblemStats, ExamPaper } from '../types'
 
@@ -9,11 +10,6 @@ interface Props {
   onStartExam?: (exam: ExamPaper) => void
   setActiveTab?: (tab: string) => void
 }
-
-const chipVars = (c: string, cs: string): CSSProperties => ({
-  ['--c' as string]: `var(${c})`,
-  ['--cs' as string]: `var(${cs})`,
-})
 
 const DIFFICULTY_TONE: Record<string, CSSProperties> = {
   easy: chipVars('--k-ok', '--k-ok-soft'),

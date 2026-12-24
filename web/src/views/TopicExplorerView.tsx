@@ -1,20 +1,17 @@
-import { useState, useEffect, type CSSProperties } from 'react'
+import { useState, useEffect } from 'react'
 import { Search } from 'lucide-react'
 import { get } from '../api/client'
-import DomainDetailView from './DomainDetailView'
+import { chipVars } from '../components/k/Chip'
 import { Problem } from '../components/k/HubBits'
 import type { DomainsOverviewResponse, DomainOverview } from '../types'
 
 type SortBy = 'entries' | 'score'
 
 interface Props {
-  onPreviewEntry?: (id: string) => void
+  onSelectDomain: (domain: DomainOverview) => void
 }
 
-const chipTone = (c: string, cs: string): CSSProperties => ({
-  ['--c' as string]: `var(${c})`,
-  ['--cs' as string]: `var(${cs})`,
-})
+const chipTone = chipVars
 
 const scoreToneVar = (value: number): string => {
   if (value >= 0.7) return 'var(--k-ok)'
@@ -141,13 +138,12 @@ function DomainTile({ domain, onClick }: { domain: DomainOverview; onClick: () =
   )
 }
 
-export default function TopicExplorerView({ onPreviewEntry }: Props) {
+export default function TopicExplorerView({ onSelectDomain }: Props) {
   const [data, setData] = useState<DomainsOverviewResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [sortBy, setSortBy] = useState<SortBy>('score')
-  const [selectedDomain, setSelectedDomain] = useState<string | null>(null)
 
   useEffect(() => {
     fetchDomainsOverview()
@@ -187,17 +183,6 @@ export default function TopicExplorerView({ onPreviewEntry }: Props) {
   const avgScore = totalDomains > 0
     ? (data?.domains.reduce((sum, d) => sum + calculateOverallScore(d), 0) || 0) / totalDomains
     : 0
-
-  // Show detail view if a domain is selected
-  if (selectedDomain) {
-    return (
-      <DomainDetailView
-        domainKey={selectedDomain}
-        onBack={() => setSelectedDomain(null)}
-        onPreviewEntry={onPreviewEntry}
-      />
-    )
-  }
 
   if (loading) {
     return (
@@ -285,7 +270,7 @@ export default function TopicExplorerView({ onPreviewEntry }: Props) {
             <DomainTile
               key={domain.key}
               domain={domain}
-              onClick={() => setSelectedDomain(domain.key)}
+              onClick={() => onSelectDomain(domain)}
             />
           ))}
         </div>
