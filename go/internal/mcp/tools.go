@@ -1533,7 +1533,12 @@ func (p *Plane) SimilarIncidents(ctx context.Context, text string, limit int, wi
 	if limit > 20 {
 		limit = 20
 	}
-	terms := dedupTerms(text)
+	termFn := dedupTerms
+	if !withEntries {
+		// Brief fast-path: avoid loading the ~200MB gse dictionary on cold SessionStart hooks.
+		termFn = fastDedupTerms
+	}
+	terms := termFn(text)
 	out := map[string]any{
 		"text":      text,
 		"incidents": []any{},
@@ -1593,7 +1598,7 @@ func (p *Plane) SimilarIncidents(ctx context.Context, text string, limit int, wi
 			evStr,
 		}, " ")
 		cnt := make(map[string]int)
-		for _, t := range dedupTerms(blob) {
+		for _, t := range termFn(blob) {
 			cnt[t]++
 		}
 		for t := range cnt {

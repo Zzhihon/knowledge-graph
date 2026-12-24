@@ -7,11 +7,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -162,11 +166,12 @@ func TestPromptHintsDirectOpenROAndMarkerSafety(t *testing.T) {
 	runHints := func(payload string, cwd string) string {
 		var out bytes.Buffer
 		RunPromptHints(ctx, PromptHintsOptions{
-			Vault:    fix.vaultDir,
-			MemoryDB: fix.memoryDB,
-			CWD:      cwd,
-			CacheDir: cacheDir,
-			Clock:    func() int64 { return fix.now },
+			Vault:       fix.vaultDir,
+			MemoryDB:    fix.memoryDB,
+			CWD:         cwd,
+			CacheDir:    cacheDir,
+			DisableHTTP: true,
+			Clock:       func() int64 { return fix.now },
 		}, strings.NewReader(payload), &out)
 		return out.String()
 	}
@@ -250,13 +255,122 @@ func TestPromptHintsDirectOpenROAndMarkerSafety(t *testing.T) {
 	failSum := sha256.Sum256([]byte("sess-fail-write"))
 	failMarker := filepath.Join(cacheDir, hex.EncodeToString(failSum[:])+".seen")
 	RunPromptHints(ctx, PromptHintsOptions{
-		Vault:    fix.vaultDir,
-		MemoryDB: fix.memoryDB,
-		CWD:      fix.personalDir,
-		CacheDir: cacheDir,
-		Clock:    func() int64 { return fix.now },
+		Vault:       fix.vaultDir,
+		MemoryDB:    fix.memoryDB,
+		CWD:         fix.personalDir,
+		CacheDir:    cacheDir,
+		DisableHTTP: true,
+		Clock:       func() int64 { return fix.now },
 	}, strings.NewReader(`{"prompt":"排查出口 TLS 握手失败","session_id":"sess-fail-write"}`), failingWriter{})
 	if _, err := os.Lstat(failMarker); !os.IsNotExist(err) {
 		t.Fatalf("expected marker removed after write failure")
+	}
+}
+
+func TestPromptHintsFastHTTPTypeaheadAndFallback(t *testing.T) {
+	fix := setupFixture(t)
+	ctx := context.Background()
+
+	// 1. Warm HTTP /api/typeahead succeeds WITHOUT vault.db existing on disk.
+	var hitCount atomic.Int32
+	srvOK := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/typeahead" {
+			http.NotFound(w, r)
+			return
+		}
+		hitCount.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[` +
+			`{"id":"ke-http-tls","title":"出口连续 TLS 握手失败排查指南","kind":"entry"},` +
+			`{"id":"art-ignored","title":"出口 TLS 报告工件","kind":"artifact"},` +
+			`{"id":"ke-unrelated","title":"咖啡冲煮水温指南","kind":"entry"}` +
+			`]}`))
+	}))
+	defer srvOK.Close()
+
+	cacheOK := filepath.Join(t.TempDir(), "markers-ok")
+	var outOK bytes.Buffer
+	RunPromptHints(ctx, PromptHintsOptions{
+		Vault:    fix.vaultDir, // Note: seedVaultDB NOT called — vault.db does not exist!
+		MemoryDB: fix.memoryDB,
+		CWD:      fix.personalDir,
+		CacheDir: cacheOK,
+		APIURL:   srvOK.URL,
+		Clock:    func() int64 { return fix.now },
+	}, strings.NewReader(`{"prompt":"排查出口 TLS 握手失败和远端测试","session_id":"sess-http-ok"}`), &outOK)
+
+	if hitCount.Load() != 1 {
+		t.Fatalf("expected exactly 1 HTTP /api/typeahead request, got %d", hitCount.Load())
+	}
+	gotOK := outOK.String()
+	if !strings.Contains(gotOK, "ke-http-tls") {
+		t.Fatalf("expected HTTP typeahead match in output, got: %q", gotOK)
+	}
+	if strings.Contains(gotOK, "art-ignored") || strings.Contains(gotOK, "ke-unrelated") {
+		t.Fatalf("artifact or non-overlapping entry should be filtered out, got: %q", gotOK)
+	}
+	if !strings.Contains(gotOK, "mem-personal-1") || strings.Contains(gotOK, "mem-work-1") {
+		t.Fatalf("expected boundary-isolated memory alongside HTTP vault hints, got: %q", gotOK)
+	}
+
+	// Repeat in same session must exit BEFORE making another HTTP request.
+	var outDup bytes.Buffer
+	RunPromptHints(ctx, PromptHintsOptions{
+		Vault:    fix.vaultDir,
+		MemoryDB: fix.memoryDB,
+		CWD:      fix.personalDir,
+		CacheDir: cacheOK,
+		APIURL:   srvOK.URL,
+		Clock:    func() int64 { return fix.now },
+	}, strings.NewReader(`{"prompt":"排查出口 TLS 握手失败","session_id":"sess-http-ok"}`), &outDup)
+	if outDup.Len() != 0 || hitCount.Load() != 1 {
+		t.Fatalf("repeat session turn should suppress before HTTP call (hits=%d, out=%q)", hitCount.Load(), outDup.String())
+	}
+
+	// 2. HTTP 503 seamlessly falls back to direct OpenRO over vault.db + memory.db.
+	seedVaultDB(t, fix.vaultDir)
+	srvErr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	defer srvErr.Close()
+
+	cacheFallback := filepath.Join(t.TempDir(), "markers-fb")
+	var outFB bytes.Buffer
+	RunPromptHints(ctx, PromptHintsOptions{
+		Vault:    fix.vaultDir,
+		MemoryDB: fix.memoryDB,
+		CWD:      fix.personalDir,
+		CacheDir: cacheFallback,
+		APIURL:   srvErr.URL,
+		Clock:    func() int64 { return fix.now },
+	}, strings.NewReader(`{"prompt":"排查出口 TLS 握手失败和远端测试","session_id":"sess-http-503"}`), &outFB)
+
+	gotFB := outFB.String()
+	if !strings.Contains(gotFB, "ke-20261101-egress-tls-outage") || !strings.Contains(gotFB, "mem-personal-1") {
+		t.Fatalf("expected seamless fallback to vault.db + memory.db on HTTP 503, got: %q", gotFB)
+	}
+
+	// 3. Slow HTTP server exceeding timeout falls back cleanly within tight latency budget.
+	srvSlow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(500 * time.Millisecond):
+		case <-r.Context().Done():
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srvSlow.Close()
+
+	var outSlow bytes.Buffer
+	RunPromptHints(ctx, PromptHintsOptions{
+		Vault:       fix.vaultDir,
+		MemoryDB:    fix.memoryDB,
+		CWD:         fix.personalDir,
+		CacheDir:    cacheFallback,
+		APIURL:      srvSlow.URL,
+		HTTPTimeout: 40 * time.Millisecond,
+		Clock:       func() int64 { return fix.now },
+	}, strings.NewReader(`{"prompt":"排查出口 TLS 握手失败","session_id":"sess-http-timeout"}`), &outSlow)
+	if !strings.Contains(outSlow.String(), "ke-20261101-egress-tls-outage") {
+		t.Fatalf("expected fallback after HTTP timeout, got: %q", outSlow.String())
 	}
 }

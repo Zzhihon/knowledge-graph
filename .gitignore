@@ -55,6 +55,9 @@ node_modules/
 web/tsconfig.tsbuildinfo
 agents/static/
 
+# ── Go 构建产物 ──
+/bin/
+
 # ── 环境 ──
 .env
 graph-export.json

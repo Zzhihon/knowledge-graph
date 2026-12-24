@@ -17,6 +17,7 @@ import (
 
 	"github.com/Zzhihon/knowledge-graph/go/internal/core"
 	"github.com/Zzhihon/knowledge-graph/go/internal/store/memory"
+	planeStore "github.com/Zzhihon/knowledge-graph/go/internal/store/plane"
 )
 
 // SessionStart brief budgets matching kg/mcp/brief.py.
@@ -205,6 +206,49 @@ func briefSingleLine(v any, limit int) string {
 	return strings.Join(strings.Fields(cutText(v, limit)), " ")
 }
 
+type briefOpenIncident struct {
+	ID          int64
+	Severity    string
+	Summary     string
+	MinutesOpen int64
+}
+
+// openBriefIncidents reads only currently open incidents from state.db without
+// scanning the raw signal table (unlike PlaneHealth, which computes 24h rollups).
+func (p *Plane) openBriefIncidents(ctx context.Context) []briefOpenIncident {
+	st, closeFn, hasDB, err := p.openPlaneRO(ctx)
+	if err != nil || !hasDB {
+		if closeFn != nil {
+			closeFn()
+		}
+		return nil
+	}
+	defer closeFn()
+
+	incidents, err := st.ListIncidents(ctx, planeStore.IncidentFilter{
+		OpenOnly: true,
+		Limit:    200,
+	})
+	if err != nil || len(incidents) == 0 {
+		return nil
+	}
+	now := p.Now()
+	out := make([]briefOpenIncident, 0, len(incidents))
+	for _, inc := range incidents {
+		mins := (now - inc.OpenedAt) / 60
+		if mins < 0 {
+			mins = 0
+		}
+		out = append(out, briefOpenIncident{
+			ID:          inc.ID,
+			Severity:    inc.Severity,
+			Summary:     inc.Summary,
+			MinutesOpen: mins,
+		})
+	}
+	return out
+}
+
 // BuildProjectBrief builds the live project status section matching kg/mcp/brief.py::brief.
 func BuildProjectBrief(ctx context.Context, p *Plane, project string, maxLines int) []string {
 	if maxLines <= 0 {
@@ -319,20 +363,12 @@ func BuildProjectBrief(ctx context.Context, p *Plane, project string, maxLines i
 		lines = append(lines, fmt.Sprintf("- 未合并 PR %d 个：%s", openPRs, strings.Join(titles, "；")))
 	}
 
-	health := p.PlaneHealth(ctx)
-	if incs, ok := health["open_incidents"].([]any); ok {
-		for _, item := range incs {
-			im, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			sev, _ := im["severity"].(string)
-			if sev == "critical" || sev == "warning" {
-				lines = append(lines, fmt.Sprintf(
-					"- 未关闭事故 #%v（%s）：%v，已 %v 分钟",
-					im["id"], sev, im["summary"], im["minutes_open"],
-				))
-			}
+	for _, inc := range p.openBriefIncidents(ctx) {
+		if inc.Severity == "critical" || inc.Severity == "warning" {
+			lines = append(lines, fmt.Sprintf(
+				"- 未关闭事故 #%d（%s）：%s，已 %d 分钟",
+				inc.ID, inc.Severity, inc.Summary, inc.MinutesOpen,
+			))
 		}
 	}
 
@@ -520,20 +556,12 @@ func RunBrief(ctx context.Context, opts BriefOptions) string {
 		if fileExists(opts.StateDB) {
 			p := NewPlane(opts.Vault, opts.StateDB, opts.MemoryDB, opts.CWD, "")
 			p.Clock = func() int64 { return now }
-			health := p.PlaneHealth(ctx)
-			if incs, ok := health["open_incidents"].([]any); ok {
-				for _, item := range incs {
-					im, ok := item.(map[string]any)
-					if !ok {
-						continue
-					}
-					sev, _ := im["severity"].(string)
-					if sev == "critical" || sev == "warning" {
-						fallback = append(fallback, fmt.Sprintf(
-							"- 未关闭事故 #%v（%s）：%v，已 %v 分钟",
-							im["id"], sev, im["summary"], im["minutes_open"],
-						))
-					}
+			for _, inc := range p.openBriefIncidents(ctx) {
+				if inc.Severity == "critical" || inc.Severity == "warning" {
+					fallback = append(fallback, fmt.Sprintf(
+						"- 未关闭事故 #%d（%s）：%s，已 %d 分钟",
+						inc.ID, inc.Severity, inc.Summary, inc.MinutesOpen,
+					))
 				}
 			}
 		}

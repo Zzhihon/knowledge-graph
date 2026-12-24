@@ -20,8 +20,8 @@ if [[ ! -f "${GO_DIR}/go.mod" ]]; then
 fi
 
 VERSION="${VERSION:-0.1.0-dev}"
-COMMIT="$(git -C "${REPO_ROOT}" rev-parse --short HEAD 2>/dev/null || echo "unknown")"
-BUILD_DATE="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+COMMIT="${COMMIT:-$(git -C "${REPO_ROOT}" rev-parse --short HEAD 2>/dev/null || echo "unknown")}"
+BUILD_DATE="${BUILD_DATE:-$(date -u +"%Y-%m-%dT%H:%M:%SZ")}"
 LDFLAGS="-s -w -X main.Version=${VERSION} -X main.Commit=${COMMIT} -X main.BuildDate=${BUILD_DATE}"
 
 mkdir -p "$(dirname -- "${OUT_PATH}")"

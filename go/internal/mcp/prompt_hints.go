@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -20,18 +22,39 @@ import (
 	"github.com/Zzhihon/knowledge-graph/go/internal/store/vault"
 )
 
+const (
+	defaultPromptHintsAPIURL      = "http://127.0.0.1:8765"
+	defaultPromptHintsHTTPTimeout = 300 * time.Millisecond
+)
+
 // PromptHintsOptions configures the fast local `kg prompt-hints` UserPromptSubmit hook.
 type PromptHintsOptions struct {
-	Vault    string
-	MemoryDB string
-	CWD      string
-	CacheDir string
-	Clock    func() int64
+	Vault       string
+	MemoryDB    string
+	CWD         string
+	CacheDir    string
+	APIURL      string        // optional warm web server base URL (defaults to KG_API_URL or http://127.0.0.1:8765)
+	HTTPTimeout time.Duration // timeout for fast /api/typeahead lookup (defaults to 300ms)
+	DisableHTTP bool          // force direct OpenRO + gse path (e.g. deterministic offline tests)
+	Clock       func() int64
 }
 
 var (
 	quietPromptRE = regexp.MustCompile(`(?i)^(?:/[a-z0-9_-]+|hi|hello|hey|ok|okay|yes|no|thanks|thank you|thx|done|continue|go|你好|您好|好的|好|嗯|是的|可以|继续|谢谢|收到|明白|了解)[\s!！。.?？~～]*$`)
 	hintASCIIWord = regexp.MustCompile(`[a-z0-9][a-z0-9._-]{1,63}`)
+
+	fastStopWords = map[string]struct{}{
+		"the": {}, "an": {}, "of": {}, "to": {}, "in": {}, "on": {}, "for": {}, "and": {}, "or": {},
+		"is": {}, "are": {}, "be": {}, "with": {}, "how": {}, "what": {}, "why": {}, "which": {},
+		"does": {}, "do": {}, "can": {},
+		"什么": {}, "怎么": {}, "如何": {}, "为啥": {}, "哪些": {}, "哪个": {}, "哪里": {}, "多少": {}, "是否": {},
+		"可以": {}, "可能": {}, "应该": {}, "需要": {}, "一个": {}, "一些": {}, "一下": {}, "没有": {}, "不是": {},
+		"就是": {}, "还是": {}, "然后": {}, "所以": {}, "因为": {}, "如果": {}, "但是": {}, "而且": {}, "并且": {},
+		"以及": {}, "现在": {}, "之前": {}, "之后": {}, "时候": {}, "问题": {}, "意思": {}, "东西": {}, "情况": {},
+		"方面": {}, "一般": {}, "通常": {}, "比较": {}, "主要": {}, "具体": {}, "下面": {}, "上面": {}, "刚才": {},
+		"这个": {}, "那个": {}, "这些": {}, "那些": {}, "这样": {}, "那样": {}, "这种": {}, "那种": {}, "我们": {},
+		"你们": {}, "他们": {}, "自己": {},
+	}
 )
 
 type hintEntry struct {
@@ -43,6 +66,75 @@ type hintMemory struct {
 	ID      string
 	Kind    string
 	Content string
+}
+
+// fastDedupTerms extracts lowercase ASCII words, non-Han script words (len>=2),
+// and CJK 2-rune bigrams without loading the ~200MB embedded gse dictionary.
+func fastDedupTerms(text string) []string {
+	low := strings.ToLower(text)
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(tok string) {
+		tok = strings.TrimSpace(tok)
+		if utf8.RuneCountInString(tok) < 2 {
+			return
+		}
+		if _, stop := fastStopWords[tok]; stop {
+			return
+		}
+		if _, dup := seen[tok]; dup {
+			return
+		}
+		seen[tok] = struct{}{}
+		out = append(out, tok)
+	}
+
+	for _, w := range hintASCIIWord.FindAllString(low, -1) {
+		add(w)
+	}
+
+	var hanRun []rune
+	var otherRun []rune
+	flushHan := func() {
+		if len(hanRun) >= 2 {
+			for i := 0; i < len(hanRun)-1; i++ {
+				add(string(hanRun[i : i+2]))
+			}
+		}
+		hanRun = hanRun[:0]
+	}
+	flushOther := func() {
+		if len(otherRun) >= 2 {
+			add(string(otherRun))
+		}
+		otherRun = otherRun[:0]
+	}
+
+	for _, r := range low {
+		switch {
+		case unicode.Is(unicode.Han, r):
+			flushOther()
+			hanRun = append(hanRun, r)
+		case r > unicode.MaxASCII && unicode.IsLetter(r):
+			flushHan()
+			otherRun = append(otherRun, r)
+		default:
+			flushHan()
+			flushOther()
+		}
+	}
+	flushHan()
+	flushOther()
+	return out
+}
+
+func fastOverlapTokens(text string) map[string]struct{} {
+	terms := fastDedupTerms(text)
+	out := make(map[string]struct{}, len(terms))
+	for _, t := range terms {
+		out[t] = struct{}{}
+	}
+	return out
 }
 
 func promptTitleTokens(text string) map[string]struct{} {
@@ -95,6 +187,104 @@ func resolveHintsCacheDir(override string) string {
 		return core.ExpandUser(env)
 	}
 	return core.ExpandUser("~/.cache/kg-prompt-hints")
+}
+
+func resolvePromptHintsAPIURL(override string) string {
+	if s := strings.TrimSpace(override); s != "" {
+		return strings.TrimRight(s, "/")
+	}
+	if env := strings.TrimSpace(os.Getenv("KG_API_URL")); env != "" {
+		return strings.TrimRight(env, "/")
+	}
+	return defaultPromptHintsAPIURL
+}
+
+type typeaheadHTTPResponse struct {
+	Results []struct {
+		ID    string `json:"id"`
+		Title string `json:"title"`
+		Kind  string `json:"kind"`
+	} `json:"results"`
+	Error any `json:"error"`
+}
+
+// queryTypeaheadHTTP tries the warm local kg web server first so cold CLI hook
+// invocations skip loading the ~200MB gse segmentation dictionary.
+func queryTypeaheadHTTP(
+	ctx context.Context,
+	apiURL string,
+	prompt string,
+	fastTokens map[string]struct{},
+	timeout time.Duration,
+	limit int,
+) ([]hintEntry, bool) {
+	if strings.TrimSpace(apiURL) == "" {
+		return nil, false
+	}
+	if timeout <= 0 {
+		timeout = defaultPromptHintsHTTPTimeout
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	endpoint := fmt.Sprintf("%s/api/typeahead?q=%s&limit=10", apiURL, url.QueryEscape(prompt))
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, false
+	}
+	req.Header.Set("Accept", "application/json")
+
+	client := &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			Proxy: nil, // Never route loopback through system/Clash proxy.
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, false
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+	if err != nil {
+		return nil, false
+	}
+	var decoded typeaheadHTTPResponse
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		return nil, false
+	}
+	if decoded.Error != nil {
+		return nil, false
+	}
+
+	seen := make(map[string]struct{}, limit)
+	var matches []hintEntry
+	for _, r := range decoded.Results {
+		if r.Kind != "" && r.Kind != "entry" {
+			continue
+		}
+		id := strings.TrimSpace(r.ID)
+		title := strings.Join(strings.Fields(r.Title), " ")
+		if id == "" || title == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		if !hasTokenOverlap(fastTokens, fastOverlapTokens(title)) {
+			continue
+		}
+		matches = append(matches, hintEntry{ID: id, Title: title})
+		if len(matches) >= limit {
+			break
+		}
+	}
+	return matches, true
 }
 
 func queryVaultTitleHints(ctx context.Context, vaultRoot, prompt string, promptTokens map[string]struct{}, limit int) []hintEntry {
@@ -173,6 +363,7 @@ func queryMemoryHints(
 	ctx context.Context,
 	vaultRoot, memDBPath, cwd, prompt string,
 	promptTokens map[string]struct{},
+	useFastOverlap bool,
 	now int64,
 	limit int,
 ) []hintMemory {
@@ -214,7 +405,13 @@ func queryMemoryHints(
 		if h.Memory.CanonicalKey != nil {
 			candidateText += " " + *h.Memory.CanonicalKey
 		}
-		if !hasTokenOverlap(promptTokens, promptTitleTokens(candidateText)) {
+		var candTokens map[string]struct{}
+		if useFastOverlap {
+			candTokens = fastOverlapTokens(candidateText)
+		} else {
+			candTokens = promptTitleTokens(candidateText)
+		}
+		if !hasTokenOverlap(promptTokens, candTokens) {
 			continue
 		}
 		out = append(out, hintMemory{
@@ -227,10 +424,11 @@ func queryMemoryHints(
 }
 
 // RunPromptHints executes the `UserPromptSubmit` hook: reads JSON from `in`,
-// queries `vault.db` + `memory.db` strictly via `OpenRO` with sub-20ms latency,
-// enforces per-session `.seen` dedup markers (`0600`, `O_EXCL`, symlink-safe),
-// and writes exact hook JSON to `out`. Always fails silently (never returns an
-// error that blocks the host agent).
+// tries the warm local `/api/typeahead` HTTP endpoint first (300ms timeout,
+// zero proxy, zero gse dictionary load) and seamlessly falls back to direct
+// `vault.db` + `memory.db` `OpenRO` queries, enforces per-session `.seen`
+// dedup markers (`0600`, `O_EXCL`, symlink-safe), and writes exact hook JSON
+// to `out`. Always fails silently (never blocks the host agent).
 func RunPromptHints(ctx context.Context, opts PromptHintsOptions, in io.Reader, out io.Writer) {
 	if in == nil || out == nil {
 		return
@@ -258,8 +456,8 @@ func RunPromptHints(ctx context.Context, opts PromptHintsOptions, in io.Reader, 
 		return
 	}
 
-	promptTokens := promptTitleTokens(trimmedPrompt)
-	if len(promptTokens) == 0 {
+	fastTokens := fastOverlapTokens(trimmedPrompt)
+	if len(fastTokens) == 0 {
 		return
 	}
 
@@ -267,7 +465,7 @@ func RunPromptHints(ctx context.Context, opts PromptHintsOptions, in io.Reader, 
 	sum := sha256.Sum256([]byte(sessionID))
 	marker := filepath.Join(cacheDir, hex.EncodeToString(sum[:])+".seen")
 
-	// Use Lstat so symlinks are detected and never followed.
+	// Use Lstat before any HTTP/DB/dictionary work so repeat turns & symlinks exit in <1ms.
 	if _, statErr := os.Lstat(marker); statErr == nil {
 		return
 	}
@@ -302,8 +500,27 @@ func RunPromptHints(ctx context.Context, opts PromptHintsOptions, in io.Reader, 
 		now = opts.Clock()
 	}
 
-	vaultMatches := queryVaultTitleHints(ctx, vaultRoot, trimmedPrompt, promptTokens, 5)
-	memMatches := queryMemoryHints(ctx, vaultRoot, opts.MemoryDB, cwd, trimmedPrompt, promptTokens, now, 3)
+	var (
+		vaultMatches   []hintEntry
+		usedHTTP       bool
+		overlapTokens  = fastTokens
+		useFastOverlap = true
+	)
+	if !opts.DisableHTTP {
+		apiURL := resolvePromptHintsAPIURL(opts.APIURL)
+		vaultMatches, usedHTTP = queryTypeaheadHTTP(ctx, apiURL, trimmedPrompt, fastTokens, opts.HTTPTimeout, 5)
+	}
+	if !usedHTTP {
+		promptTokens := promptTitleTokens(trimmedPrompt)
+		if len(promptTokens) == 0 {
+			return
+		}
+		overlapTokens = promptTokens
+		useFastOverlap = false
+		vaultMatches = queryVaultTitleHints(ctx, vaultRoot, trimmedPrompt, promptTokens, 5)
+	}
+
+	memMatches := queryMemoryHints(ctx, vaultRoot, opts.MemoryDB, cwd, trimmedPrompt, overlapTokens, useFastOverlap, now, 3)
 
 	if len(vaultMatches) == 0 && len(memMatches) == 0 {
 		return

@@ -339,7 +339,7 @@ func (s *Store) QueryHealth(ctx context.Context, keyServicePatterns []string, no
 	build := func(id, label string, res []Resource) (HealthGroup, error) {
 		sigMap := make(map[string][]Signal, len(res))
 		for _, r := range res {
-			sigs, err := s.ListSignals(ctx, r.ID, &since, nil, 0)
+			sigs, err := s.listHealthSignalsSince(ctx, r.ID, since)
 			if err != nil {
 				return HealthGroup{}, err
 			}
@@ -357,6 +357,34 @@ func (s *Store) QueryHealth(ctx context.Context, keyServicePatterns []string, no
 		return nil, err
 	}
 	return []HealthGroup{egressPill, svcPill}, nil
+}
+
+// listHealthSignalsSince reads only the three columns (ts, status, samples) needed by
+// BuildHealthPill, avoiding JSON unmarshaling of thousands of signal `detail` blobs.
+func (s *Store) listHealthSignalsSince(ctx context.Context, resourceID string, since int64) ([]Signal, error) {
+	rows, err := s.db.QueryContext(
+		ctx,
+		"SELECT ts, status, samples FROM signal WHERE resource_id = ? AND ts >= ? ORDER BY ts ASC, rowid ASC",
+		resourceID, since,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Signal
+	for rows.Next() {
+		var sig Signal
+		sig.ResourceID = resourceID
+		if err := rows.Scan(&sig.TS, &sig.Status, &sig.Samples); err != nil {
+			return nil, err
+		}
+		out = append(out, sig)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func projectFromResource(r Resource) Project {
