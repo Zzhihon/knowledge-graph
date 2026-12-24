@@ -55,7 +55,7 @@ import {
 } from '../lib/memory'
 import { useReader } from '../lib/library'
 import { Problem, Section, btn, btnPrimary, field } from '../components/k/HubBits'
-import { Empty } from './DailyView'
+import { Empty } from '../components/k/Empty'
 
 type TabKey = 'triage' | 'active' | 'hidden' | 'l0' | 'audit' | 'dreaming'
 

@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'r
 import { RefreshCw, Search } from 'lucide-react'
 import { servicesApi, type BudgetReq, type Fare, type RemoteService, type Service, type ServiceGroup, type ServiceIncident, type ServiceLog, type ServicesOverview, type ServiceStatus } from '../api/services'
 import { Drawer, KV, Problem, Section, btn } from '../components/k/HubBits'
-import { Empty } from './DailyView'
+import { Empty } from '../components/k/Empty'
 
 const GROUP: Record<ServiceGroup, [string, string]> = {
   mine: ['本人的', '自己写的服务和定时任务；挂了会出事故'],

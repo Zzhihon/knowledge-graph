@@ -6,7 +6,7 @@ import { ArrowUpRight, Check, Copy, GitBranch, TerminalSquare } from 'lucide-rea
 import { plane, type PlaneProject, type PlaneSession, type ProjectsBody, type Stage } from '../api/plane'
 import { useReader } from '../lib/library'
 import { Drawer, KV, Problem, Section, btn } from '../components/k/HubBits'
-import { Empty } from './DailyView'
+import { Empty } from '../components/k/Empty'
 
 const REFRESH_MS = 30_000
 

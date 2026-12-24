@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState, type CSSProperties, type Rea
 import { ArrowUpRight, Copy, FileCode, Globe, HardDrive, Hourglass, RefreshCw, ShieldAlert, Sparkles } from 'lucide-react'
 import { artifacts, type Artifact, type ArtifactList, type Visibility } from '../api/artifacts'
 import { Drawer, KV, Section, btn } from '../components/k/HubBits'
-import { Empty } from './DailyView'
+import { Empty } from '../components/k/Empty'
 
 const DAY = 86400
 const tone = (c: string, cs: string): CSSProperties => ({ ['--c' as string]: `var(${c})`, ['--cs' as string]: `var(${cs})` })

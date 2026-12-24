@@ -4,7 +4,7 @@ import { hub, HubApiError, type HubCard } from '../api/hub'
 import { useReader } from '../lib/library'
 import { BY, ago, money, namesOf, tr, useHubState, when } from '../lib/hub'
 import { Drawer, KV, Live, Problem, Section, btn, btnPrimary, field } from '../components/k/HubBits'
-import { Empty } from './DailyView'
+import { Empty } from '../components/k/Empty'
 
 const VAULT_FILE = /(?:[^\s"'`]*\/)?((?:0\d|1[01])-[^\s/]+\/[^\s"'`]+\.md)/g
 

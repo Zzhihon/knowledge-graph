@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { ChevronDown, ArrowUpRight } from 'lucide-react'
+import { Empty } from '../components/k/Empty'
 import Markdown from '../components/k/Markdown'
 import { fetchDaily, tone, toneInk, useReader } from '../lib/library'
 import { ageOf, parseDaily, type Daily } from '../lib/daily'
@@ -218,8 +219,4 @@ export default function DailyView({ dailies }: { dailies: string[] }) {
       )}
     </div>
   )
-}
-
-export function Empty({ children }: { children: ReactNode }) {
-  return <p className="py-16 text-center text-[14.5px] text-k-ink4">{children}</p>
 }

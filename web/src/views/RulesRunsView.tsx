@@ -9,7 +9,7 @@ import {
 } from '../lib/hub'
 import { Drawer, KV, Live, Problem, Section, btn, field } from '../components/k/HubBits'
 import RuleEditor from '../components/k/RuleEditor'
-import { Empty } from './DailyView'
+import { Empty } from '../components/k/Empty'
 
 const pct = (min: number) => `${(min / 1440) * 100}%`
 const minuteOf = (iso: string) => { const d = new Date(iso); return d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60 }

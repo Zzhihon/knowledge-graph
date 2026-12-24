@@ -4,7 +4,6 @@ import SectionBar from './components/k/SectionBar'
 import ReaderSheet from './components/k/ReaderSheet'
 import DailyView from './views/DailyView'
 import LibraryView from './views/LibraryView'
-import PlannedView from './views/PlannedView'
 import SeriesView from './views/SeriesView'
 import { IncidentBadge, IncidentDrawer } from './components/k/IncidentBadge'
 import { MODULES, moduleOf, resolve, sectionOf } from './lib/modules'
@@ -244,7 +243,6 @@ export default function App() {
 
   const renderPage = () => {
     if (!current) return null
-    if (current.status === 'planned') return <PlannedView module={current} onNavigate={navigate} />
     if (current.view) {
       const View = current.view
       return <View onNavigate={navigate} />

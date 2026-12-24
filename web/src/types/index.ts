@@ -7,16 +7,6 @@ export interface Stats {
   layer_counts: Record<string, number>
 }
 
-export interface RadarData {
-  [domain: string]: {
-    coverage: number
-    depth_score: number
-    freshness: number
-    avg_confidence: number
-    total_entries: number
-  }
-}
-
 export interface SearchResult {
   id: string
   score: number
@@ -108,18 +98,6 @@ export interface HealthReview {
   drafts: HealthItem[]
 }
 
-export interface GapAnalysis {
-  [domain: string]: {
-    label: string
-    icon: string
-    entry_count: number
-    defined_sub_domains: string[]
-    covered_sub_domains: string[]
-    missing_sub_domains: string[]
-    coverage_percent: number
-  }
-}
-
 export interface LinkSuggestion {
   source_title: string
   target_title: string
@@ -140,25 +118,9 @@ export interface DiffRecord {
   }
 }
 
-export interface HistoryEntry {
-  id: string
-  title: string
-  created: string
-  confidence: number | null
-  status: string
-  is_current: boolean
-}
-
 export interface ExportResult {
   content: string
   file_path: string
-}
-
-export interface QualityInfo {
-  action: 'create' | 'merge' | 'skip'
-  novelty_score: number | null
-  quality_score: number | null
-  reason: string
 }
 
 export interface IngestEntry {

@@ -3,7 +3,7 @@
 import type { CSSProperties, ReactNode } from 'react'
 import { ArrowRight, ArrowUpRight } from 'lucide-react'
 import { Section } from '../components/k/HubBits'
-import { Empty } from './DailyView'
+import { Empty } from '../components/k/Empty'
 import { money } from '../lib/hub'
 import {
   agoUnix, fetchOverviewPage, issueUrl, usePoll,
@@ -26,16 +26,6 @@ function Reason({ children }: { children: ReactNode }) {
   return (
     <div role="alert" className="rounded-tile border px-4 py-2.5 text-[13.5px] text-k-hot"
       style={{ background: 'var(--k-hot-soft)', borderColor: 'color-mix(in srgb, var(--k-hot) 30%, transparent)' }}>
-      {children}
-    </div>
-  )
-}
-
-export function PlannedNote({ issue, children }: { issue: number; children?: ReactNode }) {
-  return (
-    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 rounded-card border border-dashed border-k-line-strong px-5 py-4 text-[14px] text-k-ink4">
-      <a href={issueUrl(issue)} target="_blank" rel="noopener noreferrer"
-        className="k-chip hover:opacity-80" style={vars('--k-ink-4', '--k-line-soft')}>规划中 #{issue}</a>
       {children}
     </div>
   )

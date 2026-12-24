@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react'
 import { fetchEgress, type EgressLine, type EgressPoint, type EgressSpan, type EgressState, type PurityCheck } from '../api/egress'
 import { Section } from '../components/k/HubBits'
-import { Empty } from './DailyView'
+import { Empty } from '../components/k/Empty'
 
 const REFRESH_MS = 30_000
 

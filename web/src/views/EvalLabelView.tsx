@@ -3,7 +3,7 @@ import { Search, X, Plus } from 'lucide-react'
 import { evalSet, HubApiError, type EvalItem } from '../api/hub'
 import { BOARDS, fetchEntries, tone, useReader, type LibraryCard } from '../lib/library'
 import { Problem, btn, btnPrimary } from '../components/k/HubBits'
-import { Empty } from './DailyView'
+import { Empty } from '../components/k/Empty'
 
 type Entries = Record<string, { title: string; board: string; path: string }>
 const statusOf = (it: EvalItem) => (it.state === 'skip' ? 'skip' : it.state === 'ok' ? 'ok' : 'draft')

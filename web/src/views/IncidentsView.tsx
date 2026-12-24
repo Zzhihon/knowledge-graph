@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState, type CSSProperties } from 'react'
 import { RefreshCw, Undo2 } from 'lucide-react'
 import { incidentsApi, type HealAction, type Incident, type IncidentBoard, type TimelineStep } from '../api/incidents'
 import { Problem, Section, btn } from '../components/k/HubBits'
-import { Empty } from './DailyView'
+import { Empty } from '../components/k/Empty'
 
 const POLL_MS = 30_000
 const RULE: Record<string, string> = {

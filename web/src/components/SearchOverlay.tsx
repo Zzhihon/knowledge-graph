@@ -283,7 +283,6 @@ export default function SearchOverlay({ open, onClose, onSelectEntry, modules = 
                           <div className="truncate text-sm text-k-ink">
                             {prefix && <span className="text-k-ink4">{prefix}</span>}
                             {h.page.label}
-                            {h.page.status === 'planned' && <span className="ml-2 text-[11px] text-k-ink4">规划中 #{h.page.issue}</span>}
                           </div>
                           {h.page.blurb && <div className="mt-0.5 truncate text-[11.5px] text-k-ink4">{h.page.blurb}</div>}
                         </>

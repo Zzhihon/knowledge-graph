@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Search } from 'lucide-react'
 import { BOARDS, STATUS, fetchEntries, tone, toneInk, useReader, type LibraryCard } from '../lib/library'
-import { Empty } from './DailyView'
+import { Empty } from '../components/k/Empty'
 
 const pad = (n: number) => String(n).padStart(2, '0')
 const dayLabel = (key: string) => {

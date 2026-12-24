@@ -5,7 +5,6 @@ import { get } from '../api/client'
 
 export type Failed = { ok: false; error: string }
 export type Block<T> = ({ ok: true } & T) | Failed
-export interface Planned { planned: number }
 
 export interface AttentionItem {
   kind: 'incident' | 'card' | 'session'
