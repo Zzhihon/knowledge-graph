@@ -1,10 +1,12 @@
 // 出口: proxy egress lines from the control-plane store — 24-hour status bar, latency, exit history,
 // purity checks with their check times, availability / error budget, open incidents.
 // Data: GET /api/plane/egress, refreshed every 30 s. `?egress_at=<unix s>` looks at a past moment.
-import { useCallback, useEffect, useMemo, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react'
-import { fetchEgress, type EgressLine, type EgressPoint, type EgressSpan, type EgressState, type PurityCheck } from '../api/egress'
+import { useCallback, useMemo, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react'
+import { fetchEgress, type EgressLine, type EgressPoint, type EgressSpan, type PurityCheck } from '../api/egress'
 import { Section } from '../components/k/HubBits'
 import { Empty } from '../components/k/Empty'
+import { usePoll } from '../hooks/usePoll'
+import { formatAgo, formatDurationSeconds as minutes, formatHm as hm, formatWhen } from '../lib/time'
 
 const REFRESH_MS = 30_000
 
@@ -43,24 +45,8 @@ const SEVERITY: Record<string, [string, string, string]> = {
   critical: ['紧急', '--k-hot', '--k-hot-soft'], warning: ['警告', '--k-amber-ink', '--k-amber-soft'], info: ['提醒', '--k-accent', '--k-accent-soft'],
 }
 
-const pad = (n: number) => String(n).padStart(2, '0')
-const hm = (ts: number) => { const d = new Date(ts * 1000); return `${pad(d.getHours())}:${pad(d.getMinutes())}` }
-function stamp(ts: number | null | undefined, now: number) {
-  if (!ts) return '从未'
-  const d = new Date(ts * 1000), n = new Date(now * 1000)
-  const y = new Date(n); y.setDate(n.getDate() - 1)
-  const day = d.toDateString() === n.toDateString() ? '今天' : d.toDateString() === y.toDateString() ? '昨天' : `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-  return `${day} ${hm(ts)}`
-}
-function ago(ts: number | null | undefined, now: number) {
-  if (!ts) return '从未'
-  const s = now - ts
-  if (s < 90) return '刚刚'
-  if (s < 3600) return `${Math.round(s / 60)} 分钟前`
-  if (s < 86400) return `${Math.round(s / 3600)} 小时前`
-  return `${Math.round(s / 86400)} 天前`
-}
-const minutes = (s: number) => (s < 3600 ? `${Math.round(s / 60)} 分钟` : `${(s / 3600).toFixed(1)} 小时`)
+const stamp = (ts: number | null | undefined, now: number) => formatWhen(ts, now, '从未')
+const ago = (ts: number | null | undefined, now: number) => formatAgo(ts, { now, empty: '从未' })
 const pct = (r: number | null | undefined, digits = 2) => (r === null || r === undefined ? '—' : `${(r * 100).toFixed(digits)}%`)
 
 function Chip({ style, children }: { style: CSSProperties; children: ReactNode }) {
@@ -311,19 +297,8 @@ export default function EgressView() {
     const v = new URLSearchParams(window.location.search).get('egress_at')
     return v && /^\d+$/.test(v) ? Number(v) : undefined
   }, [])
-  const [state, setState] = useState<EgressState | null>(null)
-  const [error, setError] = useState('')
-  const [loadedAt, setLoadedAt] = useState<Date | null>(null)
-
-  const load = useCallback(() => {
-    fetchEgress({ now: at }).then((s) => { setState(s); setError(''); setLoadedAt(new Date()) }).catch((e) => setError(String(e?.message ?? e)))
-  }, [at])
-  useEffect(() => {
-    load()
-    if (at) return
-    const t = window.setInterval(load, REFRESH_MS)
-    return () => window.clearInterval(t)
-  }, [load, at])
+  const load = useCallback(() => fetchEgress({ now: at }), [at])
+  const { data: state, error, at: loadedAt } = usePoll(load, { intervalMs: REFRESH_MS, poll: !at })
 
   const now = state?.now ?? Math.floor(Date.now() / 1000)
   const d = new Date(now * 1000)

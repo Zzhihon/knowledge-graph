@@ -1,4 +1,6 @@
 import { useState, useRef, useCallback } from 'react'
+import { get } from '../api/client'
+import { fetchSSE } from '../api/sse'
 
 export interface FeedInfo {
   name: string
@@ -79,12 +81,11 @@ export function useRSSPull(): [RSSPullState, RSSPullActions] {
   const loadFeeds = useCallback(async () => {
     if (feedsLoaded) return
     try {
-      const res = await fetch('/api/rss/feeds')
-      const data = await res.json()
+      const data = await get<{ feeds?: FeedInfo[] }>('/rss/feeds')
       setFeeds(data.feeds || [])
       setFeedsLoaded(true)
-    } catch {
-      setError('无法加载 feeds 配置')
+    } catch (err) {
+      setError(err instanceof Error ? `无法加载 feeds 配置：${err.message}` : '无法加载 feeds 配置')
     }
   }, [feedsLoaded])
 
@@ -128,51 +129,24 @@ export function useRSSPull(): [RSSPullState, RSSPullActions] {
     abortRef.current = controller
 
     try {
-      const res = await fetch('/api/rss/pull', {
+      await fetchSSE('/rss/pull', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+        body: {
           since_days: sinceDays,
           workers,
           dry_run: dryRun,
           quality_check: true,
-        }),
+        },
         signal: controller.signal,
+        onEvent: (frame) => {
+          if (frame.parseError || !frame.data) return
+          handleEvent(frame.event, frame.data)
+        },
       })
-
-      if (!res.ok || !res.body) {
-        setError(`请求失败: ${res.status}`)
-        setPhase('idle')
-        return
-      }
-
-      const reader = res.body.getReader()
-      const decoder = new TextDecoder()
-      let buffer = ''
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-
-        const lines = buffer.split('\n')
-        buffer = lines.pop() || ''
-
-        let currentEvent = ''
-        for (const line of lines) {
-          if (line.startsWith('event: ')) {
-            currentEvent = line.slice(7).trim()
-          } else if (line.startsWith('data: ')) {
-            try {
-              const data = JSON.parse(line.slice(6))
-              handleEvent(currentEvent, data)
-            } catch { /* ignore parse errors */ }
-          }
-        }
-      }
     } catch (err: unknown) {
       if (err instanceof Error && err.name !== 'AbortError') {
-        setError(`连接错误: ${err.message}`)
+        setError(err.message)
+        setPhase('idle')
       }
     }
   }, [handleEvent])

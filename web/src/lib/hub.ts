@@ -1,6 +1,6 @@
-// Shared words, formats and polling for the automation pages (中台, 规则与运行).
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
-import { hub, type HubState } from '../api/hub'
+// Shared words, tones and cron helpers for the automation pages (中台, 规则与运行).
+import type { CSSProperties } from 'react'
+import type { HubState } from '../api/hub'
 
 export const STATE: Record<string, string> = {
   queued: '排队', claimed: '在跑', done: '做完了', failed: '失败', cancelled: '已停止', nothing: '没事可做',
@@ -37,40 +37,6 @@ export const BY: Record<string, string> = { owner: '你', 本人: '你', cli: '�
 export const tr = (map: Record<string, string>, k: string) => map[k] ?? k
 
 const pad = (n: number) => String(n).padStart(2, '0')
-export const hm = (iso: string) => { const d = new Date(iso); return `${pad(d.getHours())}:${pad(d.getMinutes())}` }
-export const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString()
-/** 今天 14:05, 昨天 09:00, or 11-03 09:00. */
-export function when(iso: string | null | undefined) {
-  if (!iso) return ''
-  const d = new Date(iso), now = new Date()
-  const y = new Date(now); y.setDate(now.getDate() - 1)
-  const day = sameDay(d, now) ? '今天' : sameDay(d, y) ? '昨天' : `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-  return `${day} ${hm(iso)}`
-}
-export function ago(iso: string | null | undefined) {
-  if (!iso) return ''
-  const s = (Date.now() - Date.parse(iso)) / 1000
-  if (s < 0) return `${Math.round(-s / 60)} 分钟后`
-  if (s < 90) return '刚刚'
-  if (s < 3600) return `${Math.round(s / 60)} 分钟前`
-  if (s < 86400) return `${Math.round(s / 3600)} 小时前`
-  return `${Math.round(s / 86400)} 天前`
-}
-export function until(iso: string | null | undefined) {
-  if (!iso) return ''
-  const s = (Date.parse(iso) - Date.now()) / 1000
-  if (s <= 0) return '到点了'
-  if (s < 3600) return `${Math.max(1, Math.round(s / 60))} 分钟后`
-  if (s < 86400) return `${Math.round(s / 3600)} 小时后`
-  return `${Math.round(s / 86400)} 天后`
-}
-export function dur(from: string | null, to: string | null) {
-  if (!from || !to) return ''
-  const s = Math.max(0, (Date.parse(to) - Date.parse(from)) / 1000)
-  if (s < 60) return `${Math.round(s)} 秒`
-  if (s < 3600) return `${Math.round(s / 60)} 分钟`
-  return `${(s / 3600).toFixed(1)} 小时`
-}
 export const money = (n: number | undefined | null) => (n ? `$${n < 1 ? n.toFixed(3) : n.toFixed(2)}` : '$0')
 
 /** "30 2 * * *" → 每天 02:30 at minute 150; anything not at a fixed daily time gets words only. */
@@ -89,35 +55,6 @@ export function cronInfo(cron: string): { text: string; minutes: number[] } {
   if (m === '*' && h === '*') return { text: '每分钟', minutes: [] }
   if (/^\*\/\d+$/.test(m) && h === '*') return { text: `每 ${m.slice(2)} 分钟`, minutes: [] }
   return { text: `定时 ${cron}`, minutes: [] }
-}
-
-/** The hub's state, refreshed every 10 s while the page is visible. */
-export function useHubState() {
-  const [state, setState] = useState<HubState | null>(null)
-  const [error, setError] = useState('')
-  const [at, setAt] = useState<Date | null>(null)
-  const busy = useRef(false)
-  const refresh = useCallback(async () => {
-    if (busy.current) return
-    busy.current = true
-    try {
-      setState(await hub.state())
-      setError('')
-      setAt(new Date())
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    } finally {
-      busy.current = false
-    }
-  }, [])
-  useEffect(() => {
-    refresh()
-    const timer = setInterval(() => { if (!document.hidden) refresh() }, 10_000)
-    const onVisible = () => { if (!document.hidden) refresh() }
-    document.addEventListener('visibilitychange', onVisible)
-    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', onVisible) }
-  }, [refresh])
-  return { state, error, at, refresh }
 }
 
 /** id → display name for agents, channels and sources. */

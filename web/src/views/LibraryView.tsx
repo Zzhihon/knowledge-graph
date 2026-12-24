@@ -2,13 +2,12 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Search } from 'lucide-react'
 import { BOARDS, STATUS, fetchEntries, tone, toneInk, useReader, type LibraryCard } from '../lib/library'
 import { Empty } from '../components/k/Empty'
+import { formatHm as hm } from '../lib/time'
 
-const pad = (n: number) => String(n).padStart(2, '0')
 const dayLabel = (key: string) => {
   const d = new Date(`${key}T00:00:00`)
   return { md: `${d.getMonth() + 1}月${d.getDate()}日`, week: `星期${'日一二三四五六'[d.getDay()]}` }
 }
-const hm = (t: number) => { const d = new Date(t * 1000); return `${pad(d.getHours())}:${pad(d.getMinutes())}` }
 
 interface Props {
   title: string

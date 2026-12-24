@@ -37,14 +37,16 @@ export default function ExportModal({ onClose }: Props) {
   const [format, setFormat] = useState('guide')
   const [loading, setLoading] = useState(false)
   const [result, setResult] = useState<ExportResult | null>(null)
+  const [error, setError] = useState('')
 
   const handleExport = async () => {
     setLoading(true)
+    setError('')
     try {
       const res = await post<ExportResult>('/export', { format })
       setResult(res)
-    } catch {
-      // Error handling
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '导出失败，请重试')
     } finally {
       setLoading(false)
     }
@@ -74,6 +76,7 @@ export default function ExportModal({ onClose }: Props) {
               <FormatOption title="个人学习指南 (Study Guide)" desc="按前置知识排序，包含练习题和你的薄弱点提示" selected={format === 'guide'} onClick={() => setFormat('guide')} />
               <FormatOption title="技术博客 (Blog Post)" desc="叙事流排版：提出问题 -> 原理分析 -> 关键洞察" selected={format === 'blog'} onClick={() => setFormat('blog')} />
               <FormatOption title="新人入职文档 (Onboarding Doc)" desc="输出团队上下文、核心规范与常见避坑 Checklist" selected={format === 'onboarding'} onClick={() => setFormat('onboarding')} />
+              {error && <p role="alert" className="text-sm text-k-hot">导出失败：{error}</p>}
             </div>
           )}
         </div>

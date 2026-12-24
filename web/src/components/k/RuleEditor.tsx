@@ -1,7 +1,8 @@
 // Create or change one rule of agent-autoloop's rules.json, or the whole file as JSON. Nothing is
 // written unless `agent-autoloop check` passes on the server; the refusal shows the checker's words.
 import { useMemo, useState, type ReactNode } from 'react'
-import { hub, HubApiError, type Rule, type RulesDoc, type WriteResult } from '../../api/hub'
+import { ApiError } from '../../api/client'
+import { hub, type Rule, type RulesDoc, type WriteResult } from '../../api/hub'
 import { cronInfo } from '../../lib/hub'
 import { Drawer, Problem, btn, btnPrimary, field } from './HubBits'
 
@@ -75,7 +76,7 @@ export default function RuleEditor({ doc, original, onSaved, onClose }: {
   const [f, setF] = useState<Form>(() => formOf(original, doc))
   const [text, setText] = useState(doc.text)
   const [busy, setBusy] = useState<'' | 'check' | 'save'>('')
-  const [problem, setProblem] = useState<HubApiError | null>(null)
+  const [problem, setProblem] = useState<ApiError | null>(null)
   const [passed, setPassed] = useState(false)
   const set = <K extends keyof Form>(k: K, v: Form[K]) => { setF((x) => ({ ...x, [k]: v })); setPassed(false) }
   const rule = useMemo(() => ruleOf(f, original), [f, original])
@@ -91,13 +92,13 @@ export default function RuleEditor({ doc, original, onSaved, onClose }: {
       if (what === 'check') {
         const r = tab === 'form' ? await hub.checkRule(original?.name ?? null, rule) : await hub.checkText(text)
         if (r.ok) setPassed(true)
-        else setProblem(new HubApiError(422, '校验没通过', r.issues))
+        else setProblem(new ApiError({ status: 422, message: '校验没通过', issues: r.issues }))
       } else {
         const r = tab === 'form' ? await hub.saveRule(original?.name ?? null, rule, doc.version) : await hub.saveText(text, doc.version)
         onSaved(r)
       }
     } catch (e) {
-      setProblem(e instanceof HubApiError ? e : new HubApiError(0, String(e)))
+      setProblem(e instanceof ApiError ? e : new ApiError({ status: 0, message: String(e) }))
     } finally {
       setBusy('')
     }

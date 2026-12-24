@@ -1,5 +1,6 @@
 // Typed API client and display helpers for /api/memory/* (agents/api_routes/memory.py).
 // Every POST carries Content-Type: application/json so agents/local_guard.py accepts it.
+import { requestJson, type QueryParams } from '../api/client'
 
 export type MemoryKind = 'preference' | 'rule' | 'fact'
 export type MemoryStatus = 'candidate' | 'active' | 'disputed' | 'suppressed' | 'superseded' | 'tombstoned'
@@ -297,90 +298,50 @@ export interface SkillProposalsResponse {
   count: number
 }
 
-export class MemoryApiError extends Error {
-  status: number
-
-  constructor(status: number, message: string) {
-    super(message)
-    this.name = 'MemoryApiError'
-    this.status = status
-  }
-}
-
-function buildQuery(params?: Record<string, string | number | boolean | undefined | null>): string {
-  if (!params) return ''
-  const qs = new URLSearchParams()
+function cleanParams(params?: Record<string, string | number | boolean | undefined | null>): QueryParams | undefined {
+  if (!params) return undefined
+  const out: QueryParams = {}
   for (const [key, value] of Object.entries(params)) {
     if (value === undefined || value === null || value === '' || value === false) continue
-    qs.set(key, String(value))
+    out[key] = value
   }
-  const encoded = qs.toString()
-  return encoded ? `?${encoded}` : ''
+  return out
 }
 
-function extractErrorMessage(data: unknown, status: number): string {
-  if (data && typeof data === 'object') {
-    const rec = data as Record<string, unknown>
-    if (typeof rec.detail === 'string' && rec.detail.trim()) return rec.detail
-    if (Array.isArray(rec.detail) && rec.detail.length > 0) {
-      const msgs = rec.detail
-        .map((item) => {
-          if (typeof item === 'string') return item
-          if (item && typeof item === 'object' && 'msg' in item) {
-            return String((item as Record<string, unknown>).msg)
-          }
-          return ''
-        })
-        .filter(Boolean)
-      if (msgs.length > 0) return msgs.join('；')
-    }
-    if (typeof rec.error === 'string' && rec.error.trim()) return rec.error
-  }
-  return `请求失败（HTTP ${status}）`
-}
-
-async function callApi<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
-  let res: Response
-  try {
-    const init: RequestInit = { method }
-    if (method === 'POST') {
-      init.headers = { 'Content-Type': 'application/json' }
-      init.body = JSON.stringify(body ?? {})
-    }
-    res = await fetch(`/api/memory${path}`, init)
-  } catch (err) {
-    throw new MemoryApiError(0, `无法连接到本地服务：${err instanceof Error ? err.message : String(err)}`)
-  }
-
-  const raw = await res.text()
-  let parsed: unknown = null
-  if (raw) {
-    try {
-      parsed = JSON.parse(raw)
-    } catch {
-      parsed = null
-    }
-  }
-
-  if (!res.ok) {
-    throw new MemoryApiError(res.status, extractErrorMessage(parsed, res.status))
-  }
-  return parsed as T
+function callApi<T>(method: 'GET' | 'POST', path: string, body?: unknown, params?: QueryParams): Promise<T> {
+  return requestJson<T>(`/memory${path}`, {
+    method,
+    params,
+    body: method === 'POST' ? (body ?? {}) : undefined,
+    networkErrorPrefix: '无法连接到本地服务',
+  })
 }
 
 export function fetchMemoryItems(params?: MemoryItemsParams): Promise<MemoryListResponse> {
-  const query = buildQuery(params as Record<string, string | number | boolean | undefined> | undefined)
-  return callApi<MemoryListResponse>('GET', `/items${query}`)
+  return callApi<MemoryListResponse>(
+    'GET',
+    '/items',
+    undefined,
+    cleanParams(params as Record<string, string | number | boolean | undefined> | undefined),
+  )
 }
 
 export function fetchMemoryAudit(params?: MemoryAuditParams): Promise<MemoryAuditResponse> {
-  const query = buildQuery(params as Record<string, string | number | boolean | undefined> | undefined)
-  return callApi<MemoryAuditResponse>('GET', `/audit${query}`)
+  return callApi<MemoryAuditResponse>(
+    'GET',
+    '/audit',
+    undefined,
+    cleanParams(params as Record<string, string | number | boolean | undefined> | undefined),
+  )
 }
 
 export function fetchL0Preview(params?: L0PreviewParams): Promise<L0SnapshotResponse> {
-  const query = buildQuery(params as Record<string, string | number | boolean | undefined> | undefined)
-  return callApi<L0SnapshotResponse>('GET', `/l0-preview${query}`)
+  return callApi<L0SnapshotResponse>(
+    'GET',
+    '/l0-preview',
+    undefined,
+    cleanParams(params as Record<string, string | number | boolean | undefined> | undefined),
+  )
 }
 
 export function confirmMemory(
@@ -469,19 +430,4 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   flag_stale: '过期巡检',
   auto_demote_l0: '自动降级 L0→L1',
   dream_flag_disputed: 'Dreaming 标记争议',
-}
-
-export function formatDateTime(iso: string | null | undefined, fallbackTs?: number | null): string {
-  const raw = iso ?? (fallbackTs ? new Date(fallbackTs * 1000).toISOString() : null)
-  if (!raw) return ''
-  const d = new Date(raw)
-  if (Number.isNaN(d.getTime())) return raw
-  return d.toLocaleString('zh-CN', {
-    hour12: false,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
 }

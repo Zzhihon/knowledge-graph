@@ -1,7 +1,7 @@
 import { useEffect, useState, type CSSProperties } from 'react'
 import { BookOpen, Brain, Code2, Search, Play } from 'lucide-react'
 import RecentFeedCarousel from '../components/RecentFeedCarousel'
-import { Section, btn, btnPrimary } from '../components/k/HubBits'
+import { Problem, Section, btn, btnPrimary } from '../components/k/HubBits'
 import { get } from '../api/client'
 import type { Stats } from '../types'
 
@@ -17,9 +17,17 @@ const tone = (c: string, cs: string): CSSProperties => ({
 
 export default function DashboardView({ setActiveTab, onPreviewEntry }: Props) {
   const [stats, setStats] = useState<Stats | null>(null)
+  const [error, setError] = useState('')
 
   useEffect(() => {
-    get<Stats>('/stats').then(setStats).catch(() => {})
+    get<Stats>('/stats')
+      .then((data) => {
+        setStats(data)
+        setError('')
+      })
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : '无法加载统计数据')
+      })
   }, [])
 
   const s = stats
@@ -91,6 +99,7 @@ export default function DashboardView({ setActiveTab, onPreviewEntry }: Props) {
       </div>
 
       {/* Top numeric stat strip */}
+      {error && <div className="mt-4"><Problem message={`无法加载统计数据：${error}`} /></div>}
       <div className="mt-5 grid grid-cols-2 gap-x-8 gap-y-3 border-y border-k-line-strong py-3 sm:flex sm:flex-wrap sm:items-baseline">
         {([
           [s ? s.total_items : '—', '活跃知识节点', undefined],

@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { History, Pause, Pencil, Play, Plus, RotateCcw } from 'lucide-react'
+import { ApiError } from '../api/client'
 import {
-  hub, HubApiError, type AuditEntry, type ControlAction, type ControlOptions, type Fact, type HubLine, type HubRun, type HubState,
+  hub, type AuditEntry, type ControlAction, type ControlOptions, type Fact, type HubLine, type HubRun, type HubState,
   type Pause as HubPause, type Rule, type RulesDoc, type WriteResult,
 } from '../api/hub'
 import {
-  BY, EVENT, FACT, ago, cronInfo, dur, hm, money, namesOf, sameDay, stateInk, stateTone, tr, until, useHubState, when, STATE,
+  BY, EVENT, FACT, cronInfo, money, namesOf, stateInk, stateTone, tr, STATE,
 } from '../lib/hub'
+import { usePoll } from '../hooks/usePoll'
+import { formatAgo as ago, formatDuration as dur, formatHm as hm, formatUntil as until, formatWhen as when, sameDay } from '../lib/time'
 import { Drawer, KV, Live, Problem, Section, btn, field } from '../components/k/HubBits'
 import RuleEditor from '../components/k/RuleEditor'
 import { Empty } from '../components/k/Empty'
@@ -259,12 +262,12 @@ function RunsList({ runs, onRun }: { runs: HubRun[]; onRun: (id: number) => void
 
 function RunDrawer({ id, s, onClose }: { id: number; s: HubState; onClose: () => void }) {
   const [facts, setFacts] = useState<Fact[] | null>(null)
-  const [problem, setProblem] = useState<HubApiError | null>(null)
+  const [problem, setProblem] = useState<ApiError | null>(null)
   const r = s.runs.find((x) => x.id === id)
   const names = namesOf(s)
   useEffect(() => {
     setFacts(null)
-    hub.why(id).then(setFacts).catch((e) => setProblem(e instanceof HubApiError ? e : new HubApiError(0, String(e))))
+    hub.why(id).then(setFacts).catch((e) => setProblem(e instanceof ApiError ? e : new ApiError({ status: 0, message: String(e) })))
   }, [id])
   const steps = (facts ?? []).filter((f) => f.type !== 'rules' && f.type !== 'heartbeat')
   const beats = (facts ?? []).filter((f) => f.type === 'heartbeat').length
@@ -313,14 +316,21 @@ function HistoryDrawer({ doc, onRolledBack, onClose }: { doc: RulesDoc; onRolled
   const [entries, setEntries] = useState<AuditEntry[] | null>(null)
   const [confirm, setConfirm] = useState('')
   const [busy, setBusy] = useState(false)
-  const [problem, setProblem] = useState<HubApiError | null>(null)
-  useEffect(() => { hub.audit().then((r) => setEntries(r.entries)).catch(() => setEntries([])) }, [])
+  const [problem, setProblem] = useState<ApiError | null>(null)
+  useEffect(() => {
+    hub.audit()
+      .then((r) => setEntries(r.entries))
+      .catch((e) => {
+        setEntries([])
+        setProblem(e instanceof ApiError ? e : new ApiError({ status: 0, message: String(e) }))
+      })
+  }, [])
   const roll = async (backup: string) => {
     if (confirm !== backup) { setConfirm(backup); return }
     setBusy(true)
     setProblem(null)
     try { onRolledBack(await hub.rollback(doc.version, backup)) } catch (e) {
-      setProblem(e instanceof HubApiError ? e : new HubApiError(0, String(e)))
+      setProblem(e instanceof ApiError ? e : new ApiError({ status: 0, message: String(e) }))
     } finally { setBusy(false); setConfirm('') }
   }
   const previous = doc.backups.find((b) => b.ours)?.name
@@ -383,7 +393,8 @@ function HistoryDrawer({ doc, onRolledBack, onClose }: { doc: RulesDoc; onRolled
 }
 
 export default function RulesRunsView() {
-  const { state: s, error, at, refresh } = useHubState()
+  const loadHub = useCallback(() => hub.state(), [])
+  const { data: s, error, at, refresh } = usePoll(loadHub, 10_000)
   const [doc, setDoc] = useState<RulesDoc | null>(null)
   const [docError, setDocError] = useState('')
   const [run, setRun] = useState<number | null>(null)
@@ -416,7 +427,7 @@ export default function RulesRunsView() {
       setNotice({ ok: true, text })
       refresh()
     } catch (e) {
-      const err = e instanceof HubApiError ? e : new HubApiError(0, String(e))
+      const err = e instanceof ApiError ? e : new ApiError({ status: 0, message: String(e) })
       setNotice({ ok: false, text: err.message, issues: err.issues, fromHub: err.fromHub })
     } finally { setBusy('') }
   }

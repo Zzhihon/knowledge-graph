@@ -1,5 +1,5 @@
 // The 事故 page's endpoints (agents/api_routes/incidents.py). Times are Unix seconds.
-import { get } from './client'
+import { get, post } from './client'
 
 export type Severity = 'info' | 'warning' | 'critical'
 
@@ -50,15 +50,5 @@ export interface IncidentBoard {
 
 export const incidentsApi = {
   board: (days = 7) => get<IncidentBoard>('/plane/incidents/board', { days }),
-  // Not client.post: the server's refusal text ("已经撤销过了") is what the page shows.
-  undo: async (id: string): Promise<{ ok: boolean; text: string }> => {
-    const res = await fetch('/api/plane/heal/undo', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id }),
-    })
-    const data = await res.json().catch(() => ({}))
-    if (!res.ok) throw new Error(data.detail || `撤销失败：${res.status}`)
-    return data
-  },
+  undo: (id: string) => post<{ ok: boolean; text: string }>('/plane/heal/undo', { id }),
 }

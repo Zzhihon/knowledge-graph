@@ -3,9 +3,11 @@
 // Above them: the airfare card and the services on other machines (the remote collector).
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { RefreshCw, Search } from 'lucide-react'
-import { servicesApi, type BudgetReq, type Fare, type RemoteService, type Service, type ServiceGroup, type ServiceIncident, type ServiceLog, type ServicesOverview, type ServiceStatus } from '../api/services'
+import { servicesApi, type BudgetReq, type Fare, type RemoteService, type Service, type ServiceGroup, type ServiceIncident, type ServiceLog, type ServiceStatus } from '../api/services'
 import { Drawer, KV, Problem, Section, btn } from '../components/k/HubBits'
 import { Empty } from '../components/k/Empty'
+import { usePoll } from '../hooks/usePoll'
+import { formatAgo as ago, formatMonthDayTime as clock } from '../lib/time'
 
 const GROUP: Record<ServiceGroup, [string, string]> = {
   mine: ['本人的', '自己写的服务和定时任务；挂了会出事故'],
@@ -33,16 +35,6 @@ const tone = (s: ServiceStatus | null): CSSProperties => {
 }
 const hot: CSSProperties = { ['--c' as string]: 'var(--k-hot)', ['--cs' as string]: 'var(--k-hot-soft)' }
 const amber: CSSProperties = { ['--c' as string]: 'var(--k-amber-ink)', ['--cs' as string]: 'var(--k-amber-soft)' }
-
-function ago(ts: number | null | undefined) {
-  if (!ts) return ''
-  const s = Date.now() / 1000 - ts
-  if (s < 90) return '刚刚'
-  if (s < 3600) return `${Math.round(s / 60)} 分钟前`
-  if (s < 86400) return `${Math.round(s / 3600)} 小时前`
-  return `${Math.round(s / 86400)} 天前`
-}
-const clock = (ts: number | null | undefined) => (ts ? new Date(ts * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '')
 
 function Pill({ status }: { status: ServiceStatus | null }) {
   return <span className="k-chip" style={tone(status)}>{STATUS[status ?? 'unknown']}</span>
@@ -328,26 +320,18 @@ function Detail({ s, onClose }: { s: Service; onClose: () => void }) {
 }
 
 export default function ServicesView() {
-  const [data, setData] = useState<ServicesOverview | null>(null)
-  const [error, setError] = useState('')
+  const loadServices = useCallback(() => servicesApi.overview(), [])
+  const { data, setData, error } = usePoll(loadServices, POLL_MS)
   const [open, setOpen] = useState<Service | null>(null)
   const [q, setQ] = useState('')
   const [onlyTrouble, setOnlyTrouble] = useState(false)
   const [showAll, setShowAll] = useState<Record<string, boolean>>({})
 
-  const refresh = useCallback(() => {
-    servicesApi.overview().then((d) => { setData(d); setError('') }).catch((e) => setError(String(e.message ?? e)))
-  }, [])
   // 写回远端后接口顺手重采了一次，直接用回执里的最新卡片
   const setBudget = useCallback(async (req: BudgetReq) => {
     const r = await servicesApi.setBudget(req)
     setData((d) => (d ? { ...d, fares: r.fares } : d))
-  }, [])
-  useEffect(() => {
-    refresh()
-    const t = setInterval(refresh, POLL_MS)
-    return () => clearInterval(t)
-  }, [refresh])
+  }, [setData])
 
   const groups = useMemo(() => {
     if (!data) return null

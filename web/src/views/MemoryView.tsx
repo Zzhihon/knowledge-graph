@@ -38,7 +38,6 @@ import {
   fetchMemoryItems,
   fetchSkillProposals,
   forgetMemory,
-  formatDateTime,
   rejectMemory,
   restoreMemory,
   runDream,
@@ -54,6 +53,7 @@ import {
   type SkillProposalItem,
 } from '../lib/memory'
 import { useReader } from '../lib/library'
+import { formatDateTime } from '../lib/time'
 import { Problem, Section, btn, btnPrimary, field } from '../components/k/HubBits'
 import { Empty } from '../components/k/Empty'
 

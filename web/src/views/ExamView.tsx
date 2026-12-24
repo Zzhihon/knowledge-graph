@@ -1,8 +1,9 @@
-import { useState, useEffect, useRef, useCallback, type CSSProperties } from 'react'
+import { useState, useEffect, useRef, type CSSProperties } from 'react'
 import { ArrowLeft, ArrowUpRight, Timer, ChevronLeft, ChevronRight, CheckCircle2, Play } from 'lucide-react'
 import { post } from '../api/client'
 import Markdown from '../components/k/Markdown'
-import { Section, btn, btnPrimary } from '../components/k/HubBits'
+import { Problem, Section, btn, btnPrimary } from '../components/k/HubBits'
+import { formatClock } from '../lib/time'
 import type { ExamPaper, ScoreResult } from '../types'
 
 type ExamState = 'setup' | 'playing' | 'review' | 'finished'
@@ -31,6 +32,7 @@ export default function ExamView({ examData, onPreviewEntry, setActiveTab }: Pro
   const [showSolution, setShowSolution] = useState(false)
   const [remainingSeconds, setRemainingSeconds] = useState(0)
   const [scores, setScores] = useState<Record<number, string>>({})
+  const [scoreError, setScoreError] = useState('')
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
   // Initialize from examData prop
@@ -63,19 +65,16 @@ export default function ExamView({ examData, onPreviewEntry, setActiveTab }: Pro
     }
   }, [examState, remainingSeconds])
 
-  const formatTime = useCallback((seconds: number) => {
-    const m = Math.floor(seconds / 60)
-    const s = seconds % 60
-    return `${m}:${s.toString().padStart(2, '0')}`
-  }, [])
-
   const handleScore = async (response: 'confident' | 'partial' | 'forgot') => {
     if (!exam) return
     const problem = exam.problems[currentIndex]
     setScores((prev) => ({ ...prev, [currentIndex]: response }))
+    setScoreError('')
 
-    // Update SM-2 in background
-    post<ScoreResult>('/quiz/score', { file_path: problem.file_path, response }).catch(() => {})
+    // Update SM-2 in background; surface failure without blocking exam flow
+    post<ScoreResult>('/quiz/score', { file_path: problem.file_path, response }).catch((err) => {
+      setScoreError(err instanceof Error ? `评分保存失败：${err.message}` : '评分保存失败')
+    })
   }
 
   const handleFinish = () => {
@@ -251,13 +250,15 @@ export default function ExamView({ examData, onPreviewEntry, setActiveTab }: Pro
     <div className="mx-auto w-full max-w-[1180px] pb-16">
       {pageHeader}
 
+      {scoreError && <div className="mt-4"><Problem message={scoreError} onClose={() => setScoreError('')} /></div>}
+
       {/* Timer + Progress Strip */}
       <div className="mt-5 flex flex-wrap items-center justify-between gap-4 border-y border-k-line-strong py-3">
         <div className="flex flex-wrap items-center gap-6">
           <span className="inline-flex items-baseline gap-2">
             <Timer className={`h-4 w-4 self-center ${lowTime ? 'text-k-hot' : 'text-k-ink3'}`} />
             <span className={`k-mono text-[22px] font-bold leading-none ${lowTime ? 'text-k-hot' : 'text-k-ink'}`}>
-              {formatTime(remainingSeconds)}
+              {formatClock(remainingSeconds)}
             </span>
             <span className="text-[12.5px] text-k-ink4">剩余时间</span>
           </span>

@@ -2,9 +2,10 @@
 // 数据来自 `kg plane collect artifacts` 写进状态库的 artifact 资源；本地文件用沙箱 iframe 预览。
 import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { ArrowUpRight, Copy, FileCode, Globe, HardDrive, Hourglass, RefreshCw, ShieldAlert, Sparkles } from 'lucide-react'
-import { artifacts, type Artifact, type ArtifactList, type Visibility } from '../api/artifacts'
+import { artifacts, type Artifact, type Visibility } from '../api/artifacts'
 import { Drawer, KV, Section, btn } from '../components/k/HubBits'
 import { Empty } from '../components/k/Empty'
+import { usePoll } from '../hooks/usePoll'
 
 const DAY = 86400
 const tone = (c: string, cs: string): CSSProperties => ({ ['--c' as string]: `var(${c})`, ['--cs' as string]: `var(${cs})` })
@@ -162,29 +163,14 @@ type Group = 'project' | 'time'
 type Filter = 'all' | 'attention' | 'public'
 
 export default function ArtifactsView() {
-  const [data, setData] = useState<ArtifactList | null>(null)
-  const [error, setError] = useState('')
+  const loadArtifacts = useCallback(() => artifacts.list(), [])
+  const { data, error, at, refresh } = usePoll(loadArtifacts, 60_000)
   const [group, setGroup] = useState<Group>('project')
   const [filter, setFilter] = useState<Filter>('all')
   const [open, setOpen] = useState<Artifact | null>(null)
-  const [now, setNow] = useState(() => Date.now() / 1000)
+  const now = (at?.getTime() ?? Date.now()) / 1000
   // #artifacts&open=<resource id> opens that artifact, so the home page can link straight to one.
   const [wanted, setWanted] = useState(() => decodeURIComponent(location.hash.match(/[#&]open=([^&]+)/)?.[1] ?? ''))
-
-  const refresh = useCallback(async () => {
-    try {
-      setData(await artifacts.list())
-      setError('')
-      setNow(Date.now() / 1000)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    }
-  }, [])
-  useEffect(() => {
-    refresh()
-    const timer = setInterval(() => { if (!document.hidden) refresh() }, 60_000)
-    return () => clearInterval(timer)
-  }, [refresh])
 
   const items = data?.items ?? []
   useEffect(() => {

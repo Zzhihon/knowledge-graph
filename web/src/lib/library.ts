@@ -84,13 +84,6 @@ export const STATUS: Record<string, string> = {
   validated: '已验证', active: '进行中', paused: '暂停', done: '完成', archived: '归档', superseded: '已被取代', proposed: '待确认',
 }
 
-export function ago(seconds: number): string {
-  const s = Date.now() / 1000 - seconds
-  if (s < 3600) return `${Math.max(1, Math.round(s / 60))} 分钟前`
-  if (s < 86400) return `${Math.round(s / 3600)} 小时前`
-  return `${Math.round(s / 86400)} 天前`
-}
-
 /** What the reading views share: the [[link]] index and a way to open an entry. */
 export interface ReaderApi {
   index: LibraryOverview['index']

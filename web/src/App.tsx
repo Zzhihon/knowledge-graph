@@ -7,7 +7,8 @@ import LibraryView from './views/LibraryView'
 import SeriesView from './views/SeriesView'
 import { IncidentBadge, IncidentDrawer } from './components/k/IncidentBadge'
 import { MODULES, moduleOf, resolve, sectionOf } from './lib/modules'
-import { fetchOpenIncidents, usePoll } from './lib/overview'
+import { fetchOpenIncidents } from './lib/overview'
+import { usePoll } from './hooks/usePoll'
 import { ReaderContext, fetchOverview, type LibraryOverview } from './lib/library'
 import { useTheme } from './lib/theme'
 import ExportModal from './components/ExportModal'
@@ -139,6 +140,7 @@ export default function App() {
 
   // Always keep overview index warm so ReaderSheet resolves any entry id across every view.
   useEffect(() => {
+    // Best-effort background warmup; individual views fetch their own primary data and show errors.
     fetchOverview().then(setOverview).catch(() => {})
   }, [activeTab])
 

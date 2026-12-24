@@ -1,5 +1,6 @@
 import { useState, useEffect, type CSSProperties } from 'react'
 import { Search } from 'lucide-react'
+import { get } from '../api/client'
 import DomainDetailView from './DomainDetailView'
 import { Problem } from '../components/k/HubBits'
 import type { DomainsOverviewResponse, DomainOverview } from '../types'
@@ -155,9 +156,7 @@ export default function TopicExplorerView({ onPreviewEntry }: Props) {
   const fetchDomainsOverview = async () => {
     try {
       setLoading(true)
-      const response = await fetch('/api/domains/overview')
-      if (!response.ok) throw new Error('Failed to fetch domains overview')
-      const result = await response.json()
+      const result = await get<DomainsOverviewResponse>('/domains/overview')
       setData(result)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unknown error')

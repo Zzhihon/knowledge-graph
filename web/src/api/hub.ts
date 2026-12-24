@@ -1,5 +1,6 @@
 // The agent-autoloop hub through kg-web's /api/hub (the owner key stays on the server), and the
-// eval review page's /api/eval. Errors keep the server's own words, so the page can show what the hub said.
+// eval review page's /api/eval. Errors keep the server's own words via ApiError.
+import { requestJson } from './client'
 
 export interface Usage { input?: number; output?: number; cached?: number; cost?: number }
 export interface Tally { running: number; queued: number; retrying: number; unknown: number; done: number; doneToday: number; nothing: number; usage: Usage }
@@ -140,39 +141,13 @@ export interface AuditEntry {
 }
 export interface WriteResult { version: string; backup: string; audit: AuditEntry }
 
-/** A refusal from kg-web or the hub, with the checker's issues when there are any. */
-export class HubApiError extends Error {
-  status: number
-  issues: string[]
-  fromHub: boolean
-  constructor(status: number, message: string, issues: string[] = [], fromHub = false) {
-    super(message)
-    this.status = status
-    this.issues = issues
-    this.fromHub = fromHub
-  }
-}
-
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
-  let res: Response
-  try {
-    res = await fetch(`/api${path}`, {
-      method,
-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    })
-  } catch (e) {
-    throw new HubApiError(0, `连不上 kg-web：${e instanceof Error ? e.message : String(e)}`)
-  }
-  const text = await res.text()
-  let data: any = null
-  try { data = text ? JSON.parse(text) : null } catch { /* not JSON */ }
-  if (!res.ok) {
-    const detail = data?.error ?? (typeof data?.detail === 'string' ? data.detail : null)
-    const message = detail ?? (res.status === 404 ? '这个接口还没挂上（/api/hub 未注册？）' : `HTTP ${res.status}`)
-    throw new HubApiError(res.status, message, data?.issues ?? [], data?.source === 'hub')
-  }
-  return data as T
+function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  return requestJson<T>(path, {
+    method,
+    body,
+    networkErrorPrefix: '连不上 kg-web',
+    notFoundMessage: '这个接口还没挂上（/api/hub 未注册？）',
+  })
 }
 
 export type ControlAction = 'pause' | 'resume' | 'run'

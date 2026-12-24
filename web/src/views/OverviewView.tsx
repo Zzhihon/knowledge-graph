@@ -6,9 +6,11 @@ import { Section } from '../components/k/HubBits'
 import { Empty } from '../components/k/Empty'
 import { money } from '../lib/hub'
 import {
-  agoUnix, fetchOverviewPage, issueUrl, usePoll,
+  fetchOverviewPage, issueUrl,
   type ArtifactCard, type AttentionItem, type Block, type Failed, type Overview, type Pill, type ProjectCard,
 } from '../lib/overview'
+import { usePoll } from '../hooks/usePoll'
+import { formatAgo } from '../lib/time'
 
 type Nav = (id: string) => void
 const vars = (c: string, cs: string): CSSProperties => ({ ['--c' as string]: `var(${c})`, ['--cs' as string]: `var(${cs})` })
@@ -58,7 +60,7 @@ function Attention({ data, onNavigate }: { data: Overview['attention']; onNaviga
                         {x.kind === 'card' ? `#${x.id} · ${x.sub}` : x.sub}
                       </span>
                     </span>
-                    <span className="whitespace-nowrap text-[12.5px] text-k-ink4">{agoUnix(x.ts)}</span>
+                    <span className="whitespace-nowrap text-[12.5px] text-k-ink4">{formatAgo(x.ts)}</span>
                   </button>
                 </li>
               )
@@ -101,14 +103,14 @@ function HealthPill({ p, onNavigate }: { p: Pill; onNavigate: Nav }) {
       </span>
       <span className="text-[12.5px] text-k-ink4">
         {p.status === 'planned' ? '模块还没上线' : p.note ? p.note
-          : p.id === 'index' ? <>上次成功 <span className="k-num text-k-ink2">{agoUnix(p.last) || '—'}</span>
+          : p.id === 'index' ? <>上次成功 <span className="k-num text-k-ink2">{formatAgo(p.last) || '—'}</span>
             {' · '}待更新 <span className="k-num text-k-ink2">{p.pending ?? '—'}</span> 个文件</>
           : <>24 小时 <span className="k-num text-k-ink2">{av === null || av === undefined ? '—' : `${(av * 100).toFixed(av === 1 ? 0 : 1)}%`}</span>
             {p.count ? ` · ${p.count} 项` : ''}</>}
       </span>
       {p.down && p.down.length > 0 && <span className="truncate text-[12.5px] text-k-hot" title={p.down.join('、')}>{p.down.join('、')}</span>}
       {p.reason && <span className="line-clamp-2 break-words text-[12.5px] text-k-ink4" title={p.reason}>{p.reason}</span>}
-      {p.stale && <span className="text-[12.5px] font-medium text-k-amber-ink">数据可能过期{p.last ? `（上次 ${agoUnix(p.last)}）` : ''}</span>}
+      {p.stale && <span className="text-[12.5px] font-medium text-k-amber-ink">数据可能过期{p.last ? `（上次 ${formatAgo(p.last)}）` : ''}</span>}
     </button>
   )
 }
@@ -182,7 +184,7 @@ function ProjectRow({ p, onNavigate }: { p: ProjectCard; onNavigate: Nav }) {
         <span className="flex min-w-0 items-center gap-2">
           <span className="min-w-0 truncate text-[15px] font-[600] text-k-ink">{p.name}</span>
           <span className="k-chip shrink-0" style={vars(c, cs)}>{p.stage_label || p.stage}</span>
-          <span className="ml-auto shrink-0 whitespace-nowrap text-[12.5px] text-k-ink4">{agoUnix(p.last_action)}</span>
+          <span className="ml-auto shrink-0 whitespace-nowrap text-[12.5px] text-k-ink4">{formatAgo(p.last_action)}</span>
         </span>
         <span className="line-clamp-2 break-words text-[13.5px] leading-[1.6] text-k-ink2">
           {p.conclusion || <span className="text-k-ink4">还没有结论</span>}
@@ -201,7 +203,7 @@ function InProgress({ data, onNavigate }: { data: Overview['inprogress']; onNavi
   return (
     <Section title="进行中" aside={failed(data) ? undefined : (
       <>共 {data.count} 个项目{data.stale && <span className="ml-2 font-medium text-k-amber-ink">
-        数据可能过期{data.collected_at ? `（上次 ${agoUnix(data.collected_at)}）` : ''}</span>}</>
+        数据可能过期{data.collected_at ? `（上次 ${formatAgo(data.collected_at)}）` : ''}</span>}</>
     )}>
       {failed(data) ? <Reason>读不到会话看板：{data.error}</Reason>
         : data.items.length === 0 ? <p className="k-card px-6 py-6 text-center text-[14.5px] text-k-ink4">最近没有活跃的项目。</p>
@@ -233,7 +235,7 @@ function ArtifactRow({ a, onNavigate }: { a: ArtifactCard; onNavigate: Nav }) {
           style={{ background: flagged ? 'var(--k-hot)' : 'var(--k-amber)' }} />}
         <span className="flex min-w-0 items-center gap-2">
           <span className="min-w-0 truncate text-[15px] font-[600] text-k-ink" title={a.title}>{a.title}</span>
-          <span className="ml-auto shrink-0 whitespace-nowrap text-[12.5px] text-k-ink4">{agoUnix(a.updated)}</span>
+          <span className="ml-auto shrink-0 whitespace-nowrap text-[12.5px] text-k-ink4">{formatAgo(a.updated)}</span>
         </span>
         <span className="flex flex-wrap items-center gap-1.5 text-[12.5px] text-k-ink4">
           {vis && <span className="k-chip" style={vars(vis.c, vis.cs)}>{vis.label}</span>}

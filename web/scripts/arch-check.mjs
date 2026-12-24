@@ -213,6 +213,27 @@ for (const viewFile of viewFiles) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Rule 3: ZERO raw fetch() calls outside web/src/api/
+//         All HTTP/SSE transport must go through src/api/client.ts or src/api/sse.ts.
+// ---------------------------------------------------------------------------
+const API_DIR = path.join(SRC_DIR, 'api')
+const allSrcFiles = walkFiles(SRC_DIR)
+const RAW_FETCH_RE = /(?:(?<![.\w$])|\b(?:window|globalThis)\.)fetch\s*\(/g
+
+for (const filePath of allSrcFiles) {
+  if (filePath === API_DIR || filePath.startsWith(API_DIR + path.sep)) continue
+  const cleaned = stripCommentsPreserveLines(fs.readFileSync(filePath, 'utf8'))
+  RAW_FETCH_RE.lastIndex = 0
+  let m
+  while ((m = RAW_FETCH_RE.exec(cleaned)) !== null) {
+    const line = cleaned.slice(0, m.index).split('\n').length
+    violations.push(
+      `${rel(filePath)}:${line}: raw fetch() is forbidden outside src/api/ (use src/api/client.ts or src/api/sse.ts)`,
+    )
+  }
+}
+
 if (violations.length > 0) {
   console.error(`arch-check failed with ${violations.length} violation(s):`)
   for (const v of violations) {
@@ -221,4 +242,4 @@ if (violations.length > 0) {
   process.exit(1)
 }
 
-console.log(`arch-check passed (${viewFiles.length} views verified, 0 violations).`)
+console.log(`arch-check passed (${viewFiles.length} views, ${allSrcFiles.length} src files verified, 0 violations).`)

@@ -3,7 +3,7 @@ import { ArrowLeft, Search, ArrowUpDown, ArrowDown, ArrowUp } from 'lucide-react
 import { get } from '../api/client'
 import { useReader } from '../lib/library'
 import { Problem, Section, btn } from '../components/k/HubBits'
-import type { DomainOverview, EntryDetail } from '../types'
+import type { DomainOverview, DomainsOverviewResponse, EntryDetail } from '../types'
 
 type SortKey = 'date' | 'confidence' | 'title'
 type SortDir = 'asc' | 'desc'
@@ -35,6 +35,7 @@ export default function DomainDetailView({ domainKey, onBack, onPreviewEntry }: 
   const { index, open } = useReader()
   const [domain, setDomain] = useState<DomainOverview | null>(null)
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
   const [searchQuery, setSearchQuery] = useState('')
   const [sortKey, setSortKey] = useState<SortKey>('date')
   const [sortDir, setSortDir] = useState<SortDir>('desc')
@@ -53,7 +54,9 @@ export default function DomainDetailView({ domainKey, onBack, onPreviewEntry }: 
       .then((entry) => {
         if (entry?.relative_path) open(entry.relative_path)
       })
-      .catch(() => {})
+      .catch((err) => {
+        setError(err instanceof Error ? `无法打开条目：${err.message}` : '无法打开条目')
+      })
   }, [index, open, onPreviewEntry])
 
   useEffect(() => {
@@ -61,14 +64,15 @@ export default function DomainDetailView({ domainKey, onBack, onPreviewEntry }: 
     const fetchDomainDetail = async () => {
       try {
         setLoading(true)
-        const response = await fetch('/api/domains/overview')
-        if (!response.ok) throw new Error('Failed to fetch domain')
-        const result = await response.json()
+        setError('')
+        const result = await get<DomainsOverviewResponse>('/domains/overview')
         if (cancelled) return
-        const foundDomain = result.domains.find((d: DomainOverview) => d.key === domainKey)
+        const foundDomain = result.domains.find((d) => d.key === domainKey)
         setDomain(foundDomain || null)
       } catch (err) {
-        console.error(err)
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : '加载主题详情失败')
+        }
       } finally {
         if (!cancelled) setLoading(false)
       }
@@ -135,7 +139,7 @@ export default function DomainDetailView({ domainKey, onBack, onPreviewEntry }: 
           返回主题总览
         </button>
         <div className="mt-6">
-          <Problem message="域不存在" />
+          <Problem message={error ? `无法加载主题详情：${error}` : '域不存在'} />
         </div>
       </div>
     )

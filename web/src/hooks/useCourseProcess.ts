@@ -1,7 +1,10 @@
 import { useState, useRef, useCallback } from 'react'
+import { get } from '../api/client'
+import { fetchSSE } from '../api/sse'
 import type {
   CourseFileInfo,
   CourseFileResult,
+  CourseFilesResponse,
   CourseProcessSummary,
   CourseStats,
 } from '../types'
@@ -40,22 +43,20 @@ export function useCourseProcess(): [CourseProcessState, CourseProcessActions] {
   const loadFiles = useCallback(async (force = false) => {
     if (filesLoaded && !force) return
     try {
-      const res = await fetch('/api/course/files')
-      const data = await res.json()
+      const data = await get<CourseFilesResponse>('/course/files')
       setFiles(data.files || [])
       setFilesLoaded(true)
-    } catch {
-      setError('无法加载课程文件列表')
+    } catch (err) {
+      setError(err instanceof Error ? `无法加载课程文件列表：${err.message}` : '无法加载课程文件列表')
     }
   }, [filesLoaded])
 
   const loadStats = useCallback(async () => {
     try {
-      const res = await fetch('/api/course/stats')
-      const data = await res.json()
+      const data = await get<CourseStats>('/course/stats')
       setStats(data)
-    } catch {
-      // ignore
+    } catch (err) {
+      setError(err instanceof Error ? `无法加载课程统计：${err.message}` : '无法加载课程统计')
     }
   }, [])
 
@@ -132,54 +133,27 @@ export function useCourseProcess(): [CourseProcessState, CourseProcessActions] {
     abortRef.current = controller
 
     try {
-      const res = await fetch('/api/course/process', {
+      await fetchSSE('/course/process', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+        body: {
           workers,
           dry_run: dryRun,
           quality_check: qualityCheck,
           course_files: courseFiles && courseFiles.length > 0 ? courseFiles : null,
-        }),
+        },
         signal: controller.signal,
+        onEvent: (frame) => {
+          if (frame.parseError || !frame.data) return
+          handleEvent(frame.event, frame.data)
+        },
       })
-
-      if (!res.ok || !res.body) {
-        setError(`请求失败: ${res.status}`)
-        setPhase('idle')
-        return
-      }
-
-      const reader = res.body.getReader()
-      const decoder = new TextDecoder()
-      let buffer = ''
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-
-        const lines = buffer.split('\n')
-        buffer = lines.pop() || ''
-
-        let currentEvent = ''
-        for (const line of lines) {
-          if (line.startsWith('event: ')) {
-            currentEvent = line.slice(7).trim()
-          } else if (line.startsWith('data: ')) {
-            try {
-              const data = JSON.parse(line.slice(6))
-              handleEvent(currentEvent, data)
-            } catch { /* ignore parse errors */ }
-          }
-        }
-      }
 
       // If stream ends without explicit 'complete' event
       setPhase(prev => prev === 'process' ? 'complete' : prev)
     } catch (err: unknown) {
       if (err instanceof Error && err.name !== 'AbortError') {
-        setError(`连接错误: ${err.message}`)
+        setError(err.message)
+        setPhase('idle')
       }
     }
   }, [handleEvent])

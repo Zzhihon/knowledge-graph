@@ -1,7 +1,7 @@
 import { useEffect, useState, type CSSProperties } from 'react'
 import { Network, GitCommit, Activity, Sparkles, ExternalLink, Search, ArrowLeft, Merge } from 'lucide-react'
 import { get, post } from '../api/client'
-import { Section, btn, btnPrimary, field } from '../components/k/HubBits'
+import { Problem, Section, btn, btnPrimary, field } from '../components/k/HubBits'
 import type { LinkSuggestion, DiffRecord, CrossDomainInsight, Backlink, DistillGroup, DistillResult } from '../types'
 
 interface Props {
@@ -20,6 +20,7 @@ export default function GraphView({ onPreviewEntry }: Props) {
   const [links, setLinks] = useState<LinkSuggestion[]>([])
   const [diffs, setDiffs] = useState<DiffRecord[]>([])
   const [loadingLinks, setLoadingLinks] = useState(true)
+  const [error, setError] = useState('')
 
   // Cross-domain state
   const [crossInsights, setCrossInsights] = useState<CrossDomainInsight[]>([])
@@ -44,14 +45,16 @@ export default function GraphView({ onPreviewEntry }: Props) {
     if (!q) return
     setLoadingBacklinks(true)
     setBacklinkSearched(false)
+    setError('')
     get<Backlink[]>(`/graph/backlinks/${encodeURIComponent(q)}`)
       .then((data) => {
         setBacklinks(data)
         setBacklinkSearched(true)
       })
-      .catch(() => {
+      .catch((err) => {
         setBacklinks([])
         setBacklinkSearched(true)
+        setError(err instanceof Error ? `反链查询失败：${err.message}` : '反链查询失败')
       })
       .finally(() => setLoadingBacklinks(false))
   }
@@ -59,29 +62,39 @@ export default function GraphView({ onPreviewEntry }: Props) {
   useEffect(() => {
     get<LinkSuggestion[]>('/graph/links', { top_n: '10', threshold: '0.75' })
       .then(setLinks)
-      .catch(() => {})
+      .catch((err) => {
+        setError(err instanceof Error ? `关联推荐加载失败：${err.message}` : '关联推荐加载失败')
+      })
       .finally(() => setLoadingLinks(false))
   }, [])
 
   const loadDiff = (entryId: string) => {
+    setError('')
     get<DiffRecord[]>(`/graph/diff/${entryId}`, { limit: '5' })
       .then(setDiffs)
-      .catch(() => {})
+      .catch((err) => {
+        setError(err instanceof Error ? `演进记录加载失败：${err.message}` : '演进记录加载失败')
+      })
   }
 
   const loadDistillCandidates = () => {
     setLoadingDistill(true)
+    setError('')
     get<DistillGroup[]>('/distill/candidates', { threshold: '0.80' })
       .then((data) => {
         setDistillGroups(data)
         setDistillLoaded(true)
       })
-      .catch(() => setDistillLoaded(true))
+      .catch((err) => {
+        setDistillLoaded(true)
+        setError(err instanceof Error ? `蒸馏候选扫描失败：${err.message}` : '蒸馏候选扫描失败')
+      })
       .finally(() => setLoadingDistill(false))
   }
 
   const executeDistill = (group: DistillGroup, dryRun = false) => {
     setExecutingDistill(group.group_id)
+    setError('')
     post<DistillResult>('/distill/execute', {
       entry_ids: group.entry_ids,
       dry_run: dryRun,
@@ -93,12 +106,15 @@ export default function GraphView({ onPreviewEntry }: Props) {
           setDistillGroups((prev) => prev.filter((g) => g.group_id !== group.group_id))
         }
       })
-      .catch(() => {})
+      .catch((err) => {
+        setError(err instanceof Error ? `知识蒸馏失败：${err.message}` : '知识蒸馏失败')
+      })
       .finally(() => setExecutingDistill(null))
   }
 
   const loadCrossDomain = () => {
     setLoadingCross(true)
+    setError('')
     get<CrossDomainInsight[]>('/graph/cross-domain', {
       min_similarity: '0.6',
       max_insights: '20',
@@ -107,7 +123,10 @@ export default function GraphView({ onPreviewEntry }: Props) {
         setCrossInsights(data)
         setCrossLoaded(true)
       })
-      .catch(() => setCrossLoaded(true))
+      .catch((err) => {
+        setCrossLoaded(true)
+        setError(err instanceof Error ? `跨域发现扫描失败：${err.message}` : '跨域发现扫描失败')
+      })
       .finally(() => setLoadingCross(false))
   }
 
@@ -120,6 +139,8 @@ export default function GraphView({ onPreviewEntry }: Props) {
         <h1 className="text-[28px] font-[650] tracking-[0.01em] text-k-ink">图谱演进</h1>
         <span className="text-[15px] text-k-ink3">洞察知识点间的潜在关联，追踪思维演进链路与跨域模式</span>
       </div>
+
+      {error && <div className="mt-4"><Problem message={error} onClose={() => setError('')} /></div>}
 
       {/* Segmented filter tabs */}
       <div className="mt-5 flex flex-wrap items-center gap-3">

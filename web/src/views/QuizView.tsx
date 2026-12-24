@@ -59,8 +59,11 @@ export default function QuizView({ onPreviewEntry }: Props) {
 
   const handleScore = async (response: 'confident' | 'partial' | 'forgot') => {
     const card = cards[currentIndex]
-    // Fire and forget — update frontmatter in background
-    post<ScoreResult>('/quiz/score', { file_path: card.file_path, response }).catch(() => {})
+    setError(null)
+    // Non-blocking SM-2 score update; surface failure without blocking quiz progression
+    post<ScoreResult>('/quiz/score', { file_path: card.file_path, response }).catch((err) => {
+      setError(err instanceof Error ? `评分保存失败：${err.message}` : '评分保存失败')
+    })
 
     setScored((prev) => ({ ...prev, [response]: prev[response] + 1 }))
     setIsFlipped(false)
@@ -97,6 +100,10 @@ export default function QuizView({ onPreviewEntry }: Props) {
           </div>
         )}
       </div>
+
+      {error && quizState !== 'setup' && quizState !== 'loading' && (
+        <div className="mt-4"><Problem message={error} onClose={() => setError(null)} /></div>
+      )}
 
       {/* Setup / Filter Bar */}
       {(quizState === 'setup' || quizState === 'loading') && (

@@ -1,6 +1,7 @@
 import { useState, useRef, useCallback } from 'react'
 import { Upload, FileText, X, Trash2, CheckCircle, GitMerge, Ban, Link, Loader2, RotateCcw } from 'lucide-react'
 import { postForm } from '../api/client'
+import { fetchSSE } from '../api/sse'
 import type { BatchIngestResult, IngestResult } from '../types'
 
 type Tab = 'file' | 'url'
@@ -85,8 +86,8 @@ export default function IngestModal({ onClose, onIngestComplete }: Props) {
         const ids = (res.file_results || []).flatMap(fr => fr.entries).filter(e => e.action === 'create' && e.id).map(e => e.id)
         if (ids.length > 0) onIngestComplete?.(ids)
       }
-    } catch {
-      setError('处理失败，请重试。')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '处理失败，请重试。')
     } finally {
       setLoading(false)
     }
@@ -128,7 +129,7 @@ export default function IngestModal({ onClose, onIngestComplete }: Props) {
         setLoading(false)
         break
     }
-  }, [])
+  }, [onIngestComplete])
 
   const handleURLIngest = async () => {
     if (!urlInput.trim()) return
@@ -143,56 +144,30 @@ export default function IngestModal({ onClose, onIngestComplete }: Props) {
 
     const controller = new AbortController()
     abortRef.current = controller
+    let completed = false
 
     try {
-      const res = await fetch('/api/ingest/url', {
+      await fetchSSE('/ingest/url', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+        body: {
           url: urlInput.trim(),
           quality_check: true,
-        }),
+        },
         signal: controller.signal,
+        onEvent: (frame) => {
+          if (frame.parseError || !frame.data) return
+          if (frame.event === 'complete') completed = true
+          handleSSEEvent(frame.event, frame.data)
+        },
       })
 
-      if (!res.ok || !res.body) {
-        setError(`请求失败: ${res.status}`)
-        setLoading(false)
-        return
-      }
-
-      const reader = res.body.getReader()
-      const decoder = new TextDecoder()
-      let buffer = ''
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-
-        const lines = buffer.split('\n')
-        buffer = lines.pop() || ''
-
-        let currentEvent = ''
-        for (const line of lines) {
-          if (line.startsWith('event: ')) {
-            currentEvent = line.slice(7).trim()
-          } else if (line.startsWith('data: ')) {
-            try {
-              const data = JSON.parse(line.slice(6))
-              handleSSEEvent(currentEvent, data)
-            } catch { /* ignore parse errors */ }
-          }
-        }
-      }
-
-      // Stream ended without 'complete' event — could be a clean close
-      if (streamPhase !== 'complete') {
+      // Stream ended without 'complete' event — stop spinner reliably without reading stale state
+      if (!completed) {
         setLoading(false)
       }
     } catch (err: unknown) {
       if (err instanceof Error && err.name !== 'AbortError') {
-        setError(`连接错误: ${err.message}`)
+        setError(err.message)
       }
       setLoading(false)
     }

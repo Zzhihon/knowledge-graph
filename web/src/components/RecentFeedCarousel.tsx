@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { Rss, ChevronRight } from 'lucide-react'
 import { get } from '../api/client'
+import { formatRelativeDate } from '../lib/time'
 import type { RecentFeedItem } from '../types'
 
 interface Props {
@@ -23,21 +24,6 @@ const DOMAIN_COLORS: Record<string, string> = {
 
 const DEFAULT_COLOR = 'bg-k-ink4/20 text-k-ink3'
 
-function formatRelativeDate(dateStr: string): string {
-  if (!dateStr) return ''
-  const date = new Date(dateStr)
-  const now = new Date()
-  const diffMs = now.getTime() - date.getTime()
-  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24))
-
-  if (diffDays === 0) return '今天'
-  if (diffDays === 1) return '昨天'
-  if (diffDays < 14) return `${diffDays}天前`
-  const m = date.getMonth() + 1
-  const d = date.getDate()
-  return `${m}月${d}日`
-}
-
 function getDomainLabel(domain: string | string[]): string {
   if (Array.isArray(domain)) return domain[0] || 'unknown'
   return domain
@@ -51,13 +37,19 @@ function getDomainColor(domain: string | string[]): string {
 export default function RecentFeedCarousel({ onPreviewEntry, setActiveTab }: Props) {
   const [items, setItems] = useState<RecentFeedItem[]>([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
   const scrollRef = useRef<HTMLDivElement>(null)
   const isPaused = useRef(false)
 
   useEffect(() => {
     get<{ items: RecentFeedItem[]; total: number }>('/recent-feed')
-      .then((data) => setItems(data.items))
-      .catch(() => {})
+      .then((data) => {
+        setItems(data.items)
+        setError('')
+      })
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : '加载失败')
+      })
       .finally(() => setLoading(false))
   }, [])
 
@@ -106,7 +98,11 @@ export default function RecentFeedCarousel({ onPreviewEntry, setActiveTab }: Pro
           <h2 className="text-sm font-medium text-k-ink3">最近知识摄入</h2>
         </div>
         <div className="border border-dashed border-k-line-strong rounded-xl p-8 text-center">
-          <p className="text-k-ink4 text-sm">暂无最近摄入，运行 <code className="text-xs bg-k-sunk px-1.5 py-0.5 rounded font-mono text-k-ink3">kg pull rss</code> 开始拉取</p>
+          {error ? (
+            <p className="text-k-hot text-sm">无法加载最近知识摄入：{error}</p>
+          ) : (
+            <p className="text-k-ink4 text-sm">暂无最近摄入，运行 <code className="text-xs bg-k-sunk px-1.5 py-0.5 rounded font-mono text-k-ink3">kg pull rss</code> 开始拉取</p>
+          )}
         </div>
       </div>
     )

@@ -1,8 +1,11 @@
-import { useState, type ReactNode } from 'react'
+import { useCallback, useState, type ReactNode } from 'react'
 import { ArrowRight, ArrowUpRight } from 'lucide-react'
-import { hub, HubApiError, type HubCard } from '../api/hub'
+import { ApiError } from '../api/client'
+import { hub, type HubCard } from '../api/hub'
 import { useReader } from '../lib/library'
-import { BY, ago, money, namesOf, tr, useHubState, when } from '../lib/hub'
+import { BY, money, namesOf, tr } from '../lib/hub'
+import { usePoll } from '../hooks/usePoll'
+import { formatAgo as ago, formatWhen as when } from '../lib/time'
 import { Drawer, KV, Live, Problem, Section, btn, btnPrimary, field } from '../components/k/HubBits'
 import { Empty } from '../components/k/Empty'
 
@@ -27,7 +30,7 @@ function Linked({ text }: { text: string }) {
 
 function Ticket({ card, onDone }: { card: HubCard; onDone: () => void }) {
   const [busy, setBusy] = useState<number | 'text' | null>(null)
-  const [problem, setProblem] = useState<HubApiError | null>(null)
+  const [problem, setProblem] = useState<ApiError | null>(null)
   const [text, setText] = useState('')
   const [full, setFull] = useState(false)
   const ask = card.kind === 'ask'
@@ -40,7 +43,7 @@ function Ticket({ card, onDone }: { card: HubCard; onDone: () => void }) {
       await hub.answer(card.id, body)
       onDone()
     } catch (e) {
-      setProblem(e instanceof HubApiError ? e : new HubApiError(0, String(e)))
+      setProblem(e instanceof ApiError ? e : new ApiError({ status: 0, message: String(e) }))
       setBusy(null)
     }
   }
@@ -86,7 +89,8 @@ function Ticket({ card, onDone }: { card: HubCard; onDone: () => void }) {
 }
 
 export default function HubView({ onNavigate }: { onNavigate?: (tab: string) => void }) {
-  const { state, error, at, refresh } = useHubState()
+  const loadHub = useCallback(() => hub.state(), [])
+  const { data: state, error, at, refresh } = usePoll(loadHub, 10_000)
   const [recent, setRecent] = useState<HubCard | null>(null)
   const names = namesOf(state)
   const d = new Date()

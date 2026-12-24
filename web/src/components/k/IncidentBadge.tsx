@@ -1,7 +1,8 @@
 // The 异常 badge every page shows in its top-right corner, and the list of open incidents it opens.
 import { Siren } from 'lucide-react'
 import { Drawer } from './HubBits'
-import { SEVERITY, agoUnix, severityTone, type Incident } from '../../lib/overview'
+import { SEVERITY, severityTone, type Incident } from '../../lib/overview'
+import { formatAgo } from '../../lib/time'
 
 export function IncidentBadge({ count, error, onOpen, compact }: {
   count: number | null; error: string; onOpen: () => void; compact?: boolean
@@ -35,7 +36,7 @@ export function IncidentDrawer({ items, error, onClose, onNavigate }: {
               <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-k-ink4">
                 <span className="k-chip" style={{ ['--c' as string]: `var(${c})`, ['--cs' as string]: `var(${cs})` }}>{SEVERITY[x.severity] ?? x.severity}</span>
                 <span className="k-mono">#{x.id}</span>
-                <span className="ml-auto">{agoUnix(x.opened_at)}开</span>
+                <span className="ml-auto">{formatAgo(x.opened_at)}开</span>
               </div>
               <div className="mt-1.5 text-[15px] font-[600] text-k-ink">{x.summary || x.rule}</div>
               <div className="mt-0.5 break-all text-[12.5px] text-k-ink4"><span className="k-mono">{x.resource_id}</span> · {x.rule}</div>

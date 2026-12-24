@@ -3,10 +3,12 @@
 // a card opens the project's session timeline, where every session can be resumed by command.
 import { useCallback, useEffect, useState } from 'react'
 import { ArrowUpRight, Check, Copy, GitBranch, TerminalSquare } from 'lucide-react'
-import { plane, type PlaneProject, type PlaneSession, type ProjectsBody, type Stage } from '../api/plane'
+import { plane, type PlaneProject, type PlaneSession, type Stage } from '../api/plane'
 import { useReader } from '../lib/library'
 import { Drawer, KV, Problem, Section, btn } from '../components/k/HubBits'
 import { Empty } from '../components/k/Empty'
+import { usePoll } from '../hooks/usePoll'
+import { formatAgo as ago, formatMonthDayTime as when } from '../lib/time'
 
 const REFRESH_MS = 30_000
 
@@ -24,21 +26,6 @@ const SOURCE: Record<string, string> = { claude: 'Claude', codex: 'Codex' }
 const tone = (stage: Stage) => {
   const [c, cs] = STAGE_TONE[stage] ?? STAGE_TONE.done
   return { ['--c' as string]: `var(${c})`, ['--cs' as string]: `var(${cs})` }
-}
-
-function ago(ts: number | null | undefined) {
-  if (!ts) return ''
-  const s = Date.now() / 1000 - ts
-  if (s < 90) return '刚刚'
-  if (s < 3600) return `${Math.round(s / 60)} 分钟前`
-  if (s < 86400) return `${Math.round(s / 3600)} 小时前`
-  return `${Math.round(s / 86400)} 天前`
-}
-const pad = (n: number) => String(n).padStart(2, '0')
-function when(ts: number | null | undefined) {
-  if (!ts) return ''
-  const d = new Date(ts * 1000)
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
 function CopyResume({ command, compact }: { command: string; compact?: boolean }) {
@@ -232,17 +219,9 @@ function ProjectDrawer({ p, onClose }: { p: PlaneProject; onClose: () => void })
 }
 
 export default function InProgressView() {
-  const [body, setBody] = useState<ProjectsBody | null>(null)
-  const [error, setError] = useState('')
+  const load = useCallback(() => plane.projects(), [])
+  const { data: body, error } = usePoll(load, REFRESH_MS)
   const [open, setOpen] = useState<string | null>(null)
-  const load = useCallback(() => {
-    plane.projects().then((b) => { setBody(b); setError('') }).catch((e) => setError(String(e)))
-  }, [])
-  useEffect(() => {
-    load()
-    const t = window.setInterval(load, REFRESH_MS)
-    return () => window.clearInterval(t)
-  }, [load])
 
   const head = (
     <div className="flex flex-wrap items-baseline gap-x-4 gap-y-2">

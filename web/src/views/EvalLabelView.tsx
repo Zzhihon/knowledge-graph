@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Search, X, Plus } from 'lucide-react'
-import { evalSet, HubApiError, type EvalItem } from '../api/hub'
+import { ApiError } from '../api/client'
+import { evalSet, type EvalItem } from '../api/hub'
 import { BOARDS, fetchEntries, tone, useReader, type LibraryCard } from '../lib/library'
 import { Problem, btn, btnPrimary } from '../components/k/HubBits'
 import { Empty } from '../components/k/Empty'
@@ -76,7 +77,7 @@ export default function EvalLabelView() {
 
   useEffect(() => {
     evalSet.draft().then((d) => { setItems(d.items); setEntries(d.entries); setSaved('草稿已载入') })
-      .catch((e) => setError(e instanceof HubApiError ? e.message : String(e)))
+      .catch((e) => setError(e instanceof ApiError ? e.message : String(e)))
   }, [])
 
   const save = (next: EvalItem[]) => {

@@ -1,10 +1,12 @@
 // 事故: open and recently closed control-plane incidents, each with its signal timeline, what
 // self-healing did (with an undo button where it can be undone) and the retro entry link.
-import { useCallback, useEffect, useState, type CSSProperties } from 'react'
+import { useCallback, useState, type CSSProperties } from 'react'
 import { RefreshCw, Undo2 } from 'lucide-react'
-import { incidentsApi, type HealAction, type Incident, type IncidentBoard, type TimelineStep } from '../api/incidents'
+import { incidentsApi, type HealAction, type Incident, type TimelineStep } from '../api/incidents'
 import { Problem, Section, btn } from '../components/k/HubBits'
 import { Empty } from '../components/k/Empty'
+import { usePoll } from '../hooks/usePoll'
+import { formatDurationMinutes as span, formatHm as hm, formatMonthDayTime as clock } from '../lib/time'
 
 const POLL_MS = 30_000
 const RULE: Record<string, string> = {
@@ -27,10 +29,6 @@ const sevTone = (s: string): CSSProperties => s === 'critical'
     ? { ['--c' as string]: 'var(--k-amber-ink)', ['--cs' as string]: 'var(--k-amber-soft)' }
     : { ['--c' as string]: 'var(--k-ink-3)', ['--cs' as string]: 'var(--k-line-soft)' }
 const SEV: Record<string, string> = { critical: '严重', warning: '警告', info: '提醒' }
-
-const clock = (ts: number | null | undefined) => (ts ? new Date(ts * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '')
-const hm = (iso: string) => new Date(iso).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })
-const span = (m: number) => (m < 90 ? `${m} 分钟` : m < 2880 ? `${Math.round(m / 60)} 小时` : `${Math.round(m / 1440)} 天`)
 
 function Timeline({ steps }: { steps: TimelineStep[] }) {
   if (!steps.length) return <p className="text-[13px] text-k-ink4">这段时间没有信号。</p>
@@ -109,19 +107,10 @@ function Card({ i, onUndo, busy }: { i: Incident; onUndo: (a: HealAction) => voi
 }
 
 export default function IncidentsView() {
-  const [data, setData] = useState<IncidentBoard | null>(null)
-  const [error, setError] = useState('')
+  const loadBoard = useCallback(() => incidentsApi.board(), [])
+  const { data, error, refresh } = usePoll(loadBoard, POLL_MS)
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
-
-  const refresh = useCallback(() => {
-    incidentsApi.board().then((d) => { setData(d); setError('') }).catch((e) => setError(String(e.message ?? e)))
-  }, [])
-  useEffect(() => {
-    refresh()
-    const t = setInterval(refresh, POLL_MS)
-    return () => clearInterval(t)
-  }, [refresh])
 
   const onUndo = (a: HealAction) => {
     if (!window.confirm(`撤销「${ACTION[a.action] ?? a.action}」？${a.undo}`)) return
