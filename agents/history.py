@@ -78,37 +78,30 @@ def _build_chain_from_graph(
     entry_id: str,
     entries: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Build supersedes chain via SurrealDB graph traversal."""
+    """Build supersedes chain via SQLite `vault.db` `entry_links`."""
     try:
-        from agents.graph_store import get_graph_store
-        gs = get_graph_store()
-        gs.connect()
+        from kg.retrieval.index import Index
+        from kg.retrieval.sqlite_store import VaultGraph
+
+        cfg = load_config()
+        gs = VaultGraph(Index(cfg.vault_path).sqlite_path, cfg.vault_path)
     except Exception:
         return []
 
-    try:
-        stats = gs.get_stats()
-        if stats.get("entries", 0) == 0:
-            gs.close()
-            return []
-
-        # Build entry lookup
+    with gs:
         entry_by_id: dict[str, dict[str, Any]] = {}
         for entry in entries:
             eid = str(entry["metadata"].get("id", ""))
             if eid:
                 entry_by_id[eid.lower()] = entry
 
-        # Walk backward: follow supersedes edges (out direction = this entry supersedes something)
         backward: list[dict[str, Any]] = []
         visited: set[str] = {entry_id.lower()}
         current_id = entry_id
-
         while True:
             rels = gs.get_relations(current_id, rel_type="supersedes", direction="out")
             if not rels:
                 break
-            # Follow the first supersedes target (the entry that current supersedes)
             target = rels[0]["target_id"]
             target_lower = target.lower()
             if target_lower in visited:
@@ -119,14 +112,11 @@ def _build_chain_from_graph(
                 break
             backward.append(entry)
             current_id = target
-
         backward.reverse()
 
-        # Walk forward: find entries that supersede this entry (in direction)
         forward: list[dict[str, Any]] = []
         current_id = entry_id
         visited_fwd: set[str] = {entry_id.lower()}
-
         while True:
             rels = gs.get_relations(current_id, rel_type="supersedes", direction="in")
             if not rels:
@@ -144,15 +134,8 @@ def _build_chain_from_graph(
 
         start_entry = entry_by_id.get(entry_id.lower())
         if start_entry is None:
-            gs.close()
             return []
-
-        gs.close()
         return backward + [start_entry] + forward
-
-    except Exception:
-        gs.close()
-        return []
 
 
 def _build_chain_from_markdown(
@@ -256,36 +239,29 @@ def _find_related_via_graph(
     entry_id: str,
     all_entries: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Find related entries via SurrealDB graph relations."""
+    """Find related entries via SQLite `vault.db` `entry_links`."""
     try:
-        from agents.graph_store import get_graph_store
-        gs = get_graph_store()
-        gs.connect()
+        from kg.retrieval.index import Index
+        from kg.retrieval.sqlite_store import VaultGraph
+
+        cfg = load_config()
+        with VaultGraph(Index(cfg.vault_path).sqlite_path, cfg.vault_path) as gs:
+            rels = gs.get_relations(entry_id, direction="both")
     except Exception:
         return []
 
-    try:
-        rels = gs.get_relations(entry_id, direction="both")
-        gs.close()
-
-        if not rels:
-            return []
-
-        related_ids = {r["target_id"].lower() for r in rels}
-
-        candidates: list[dict[str, Any]] = []
-        for e in all_entries:
-            eid = str(e["metadata"].get("id", "")).lower()
-            if eid in related_ids and eid != entry_id.lower():
-                candidates.append(e)
-
-        candidates.sort(
-            key=lambda e: str(e["metadata"].get("created", "0000-00-00"))
-        )
-        return candidates
-    except Exception:
-        gs.close()
+    if not rels:
         return []
+
+    related_ids = {r["target_id"].lower() for r in rels}
+    candidates = [
+        e
+        for e in all_entries
+        if str(e["metadata"].get("id", "")).lower() in related_ids
+        and str(e["metadata"].get("id", "")).lower() != entry_id.lower()
+    ]
+    candidates.sort(key=lambda e: str(e["metadata"].get("created", "0000-00-00")))
+    return candidates
 
 
 def _find_related_via_tags(

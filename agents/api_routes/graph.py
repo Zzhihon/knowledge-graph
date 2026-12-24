@@ -109,24 +109,21 @@ def get_cross_domain(
 
 @router.get("/graph/network")
 def get_graph_network() -> dict[str, Any]:
-    """Return full knowledge network: all nodes + edges for D3 visualization."""
+    """Return full knowledge network: all nodes + edges from SQLite `vault.db` `entry_links`."""
     from agents.config import load_config
-    from agents.graph_store import GraphStore, get_graph_store, _extract_rows, _extract_id_from_record
+    from kg.retrieval.index import Index
+    from kg.retrieval.sqlite_store import VaultGraph
 
     config = load_config()
-    gs = get_graph_store(config)
-    gs.connect()
-    try:
-        # Nodes
-        entries = gs.list_entries()
+    with VaultGraph(Index(config.vault_path).sqlite_path, config.vault_path) as graph:
+        entries = graph.list_entries()
         nodes = []
         for e in entries:
-            eid = _extract_id_from_record(e.get("id", ""))
             domain = e.get("domain", [])
             if isinstance(domain, str):
                 domain = [domain]
             nodes.append({
-                "id": eid,
+                "id": e.get("id", ""),
                 "title": e.get("title", ""),
                 "domain": domain,
                 "type": e.get("entry_type", ""),
@@ -136,23 +133,14 @@ def get_graph_network() -> dict[str, Any]:
                 "tags": e.get("tags", []),
             })
 
-        # Edges — query each relation type
-        edges = []
-        rel_types = ("references", "prerequisites", "supersedes")
-        for rt in rel_types:
-            result = gs._db.query(f"SELECT * FROM {rt};")
-            rows = _extract_rows(result)
-            for row in rows:
-                src = _extract_id_from_record(row.get("in", ""))
-                tgt = _extract_id_from_record(row.get("out", ""))
-                if src and tgt:
-                    edges.append({
-                        "source": src,
-                        "target": tgt,
-                        "type": rt,
-                    })
+        raw_edges = graph.list_edges()
+        edges = [
+            {"source": row["src"], "target": row["dst"], "type": row["kind"]}
+            for row in raw_edges
+            if row.get("src") and row.get("dst")
+        ]
+        edge_types = sorted({e["type"] for e in edges}) or ["wikilink", "related", "supersedes"]
 
-        # Collect unique domains
         domains: set[str] = set()
         for n in nodes:
             for d in n["domain"]:
@@ -163,13 +151,11 @@ def get_graph_network() -> dict[str, Any]:
             "edges": edges,
             "meta": {
                 "domains": sorted(domains),
-                "edge_types": list(rel_types),
+                "edge_types": edge_types,
                 "node_count": len(nodes),
                 "edge_count": len(edges),
             },
         }
-    finally:
-        gs.close()
 
 
 @router.get("/graph/backlinks/{entry_id}")
@@ -186,24 +172,9 @@ def get_graph_diff(
     entry_id: str,
     limit: int = Query(10),
 ) -> list[dict[str, Any]]:
-    """Get content evolution diff records for an entry."""
+    """Get content evolution diff records for an entry from `git log`."""
     from agents.config import load_config
-    from agents.diff_store import DiffStore
-    from agents.graph_store import get_graph_store
+    from kg.vault.store import git_entry_history
 
     config = load_config()
-    try:
-        gs = get_graph_store(config)
-        gs.connect()
-        try:
-            ds = DiffStore(gs)
-            records = ds.get_history(entry_id, limit=limit)
-            # Ensure entry_id is in each record
-            for record in records:
-                if "entry_id" not in record:
-                    record["entry_id"] = entry_id
-            return records
-        finally:
-            gs.close()
-    except Exception:
-        return []
+    return git_entry_history(config.vault_path, entry_id, limit=limit)

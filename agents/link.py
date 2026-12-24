@@ -90,50 +90,36 @@ def _find_vector_links(
     entry_by_id: dict[str, dict[str, Any]],
     config: ProjectConfig,
 ) -> dict[tuple[str, str], float]:
-    """Find links via Weaviate vector similarity.
+    """Find links via SQLite `vault.db` vector cosine similarity."""
+    from kg.retrieval.index import Index
+    from kg.retrieval.sqlite_store import count_rows, search_similar_entries
 
-    Returns dict mapping (source_id, target_id) -> similarity score.
-    """
-    try:
-        from agents.vector_store import get_vector_store
-        store = get_vector_store(config)
-        stats = store.get_stats()
-        if not stats.get("exists") or stats.get("points_count", 0) == 0:
-            store.close()
-            return {}
-    except Exception:
+    db_path = Index(config.vault_path).sqlite_path
+    if not db_path.exists() or count_rows(db_path, "chunks") == 0:
         return {}
 
     suggestions: dict[tuple[str, str], float] = {}
+    for entry in entries:
+        source_id = entry["metadata"].get("id", "")
+        if not source_id:
+            continue
 
-    try:
-        for entry in entries:
-            source_id = entry["metadata"].get("id", "")
-            if not source_id:
+        existing_links = _extract_existing_links(entry["content"])
+        results = search_similar_entries(db_path, source_id, top_k=5)
+        for result in results:
+            target_id = result.get("entry_id", "")
+            if not target_id or target_id == source_id:
                 continue
 
-            existing_links = _extract_existing_links(entry["content"])
-
-            results = store.search_similar_to(source_id, top_k=5)
-            for result in results:
-                target_id = result.get("entry_id", "")
-                if not target_id or target_id == source_id:
+            target_entry = entry_by_id.get(target_id)
+            if target_entry:
+                target_title = target_entry["metadata"].get("title", "")
+                if target_title.strip().lower() in existing_links:
                     continue
 
-                target_entry = entry_by_id.get(target_id)
-                if target_entry:
-                    target_title = target_entry["metadata"].get("title", "")
-                    if target_title.strip().lower() in existing_links:
-                        continue
-
-                score = result.get("score", 0.0)
-                pair_key = tuple(sorted([source_id, target_id]))
-                existing = suggestions.get(pair_key, 0.0)
-                suggestions[pair_key] = max(existing, score)
-    except Exception:
-        pass
-    finally:
-        store.close()
+            score = float(result.get("score", 0.0))
+            pair_key = (source_id, target_id) if source_id < target_id else (target_id, source_id)
+            suggestions[pair_key] = max(suggestions.get(pair_key, 0.0), score)
 
     return suggestions
 
@@ -143,41 +129,21 @@ def _find_graph_links(
     entry_by_id: dict[str, dict[str, Any]],
     config: ProjectConfig,
 ) -> dict[tuple[str, str], float]:
-    """Find links via SurrealDB 2-hop graph traversal.
+    """Find links via 2-hop graph traversal over SQLite `vault.db` `entry_links`.
 
-    Returns dict mapping (source_id, target_id) -> proximity score.
     Graph proximity: 1-hop = 1.0, 2-hop = 0.5
     """
-    try:
-        from agents.graph_store import get_graph_store
-        gs = get_graph_store(config)
-        gs.connect()
-        gs_stats = gs.get_stats()
-        if gs_stats.get("entries", 0) == 0:
-            gs.close()
-            return {}
-    except Exception:
-        return {}
+    from kg.retrieval.index import Index
+    from kg.retrieval.sqlite_store import VaultGraph
 
     suggestions: dict[tuple[str, str], float] = {}
-
-    try:
+    with VaultGraph(Index(config.vault_path).sqlite_path, config.vault_path) as gs:
         for entry in entries:
             source_id = entry["metadata"].get("id", "")
             if not source_id:
                 continue
 
             existing_links = _extract_existing_links(entry["content"])
-
-            # 1-hop neighbors: score 1.0
-            one_hop = gs.traverse(source_id, depth=1, direction="out")
-            one_hop_ids = set()
-            for node in one_hop:
-                nid = node.get("_entry_id", "")
-                if nid:
-                    one_hop_ids.add(nid)
-
-            # 2-hop neighbors: score 0.5
             two_hop = gs.traverse(source_id, depth=2, direction="out")
             for node in two_hop:
                 target_id = node.get("_entry_id", "")
@@ -190,14 +156,11 @@ def _find_graph_links(
                     if target_title.strip().lower() in existing_links:
                         continue
 
-                proximity = 1.0 if target_id in one_hop_ids else 0.5
-                pair_key = tuple(sorted([source_id, target_id]))
-                existing = suggestions.get(pair_key, 0.0)
-                suggestions[pair_key] = max(existing, proximity)
-    except Exception:
-        pass
-    finally:
-        gs.close()
+                proximity = 1.0 if node.get("_hop", 2) == 1 else 0.5
+                pair_key = (
+                    (source_id, target_id) if source_id < target_id else (target_id, source_id)
+                )
+                suggestions[pair_key] = max(suggestions.get(pair_key, 0.0), proximity)
 
     return suggestions
 

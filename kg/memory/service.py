@@ -29,6 +29,15 @@ from urllib.parse import urlsplit
 import numpy as np
 
 from agents.utils import VAULT_ENTRY_DIRS
+from kg.core.vectors import (
+    cosine_similarity as cosine_similarity,
+)
+from kg.core.vectors import (
+    decode_vector as decode_embedding,
+)
+from kg.core.vectors import (
+    encode_vector as encode_embedding,
+)
 from kg.mcp.scrub import _HEX_RUN, _KNOWN_KEY, _RANDOM_RUN, Scrubber, scrubber_for
 from kg.memory.boundaries import (
     BoundariesConfig,
@@ -108,37 +117,6 @@ def compute_tokens(text: str) -> str:
             seen.add(term)
             toks.append(term)
     return " ".join(toks)
-
-
-def encode_embedding(vec: np.ndarray) -> tuple[bytes, int]:
-    """Encode a 1D float vector as little-endian float32 bytes."""
-    arr = np.asarray(vec, dtype="<f4")
-    if arr.ndim == 2 and arr.shape[0] == 1:
-        arr = arr[0]
-    if arr.ndim != 1 or arr.shape[0] == 0:
-        raise ValueError(f"无效的 embedding 形状：{arr.shape}")
-    return arr.tobytes(), int(arr.shape[0])
-
-
-def decode_embedding(blob: bytes | None, dim: int | None) -> np.ndarray | None:
-    """Decode little-endian float32 bytes into a 1D numpy array."""
-    if not blob:
-        return None
-    arr = np.frombuffer(blob, dtype="<f4")
-    if dim is not None and arr.shape[0] != dim:
-        return None
-    return arr
-
-
-def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
-    """Exact cosine similarity between two 1D vectors."""
-    if a.shape != b.shape:
-        return 0.0
-    norm_a = float(np.linalg.norm(a))
-    norm_b = float(np.linalg.norm(b))
-    if norm_a == 0.0 or norm_b == 0.0:
-        return 0.0
-    return float(np.dot(a, b) / (norm_a * norm_b))
 
 
 def check_sensitive_content(text: str, scrubber: Scrubber) -> list[str]:

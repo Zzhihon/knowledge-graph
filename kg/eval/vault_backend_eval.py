@@ -236,14 +236,15 @@ def _build_fts_query(tokens: Sequence[str]) -> str:
 
 
 def _extract_arrow_vectors(vec_col: Any) -> np.ndarray:
-    """Convert a LanceDB Arrow vector column to a contiguous 2D float32 numpy array."""
+    """Convert an Arrow or SqliteTableView vector column to a contiguous 2D float32 numpy array."""
     if len(vec_col) == 0:
         return np.empty((0, 0), dtype="<f4")
-    combined = vec_col.combine_chunks()
-    list_size = getattr(combined.type, "list_size", None)
-    if list_size is not None and hasattr(combined, "values"):
-        flat = combined.values.to_numpy(zero_copy_only=False)
-        return np.asarray(flat, dtype="<f4").reshape(len(combined), int(list_size))
+    if hasattr(vec_col, "combine_chunks"):
+        combined = vec_col.combine_chunks()
+        list_size = getattr(combined.type, "list_size", None)
+        if list_size is not None and hasattr(combined, "values"):
+            flat = combined.values.to_numpy(zero_copy_only=False)
+            return np.asarray(flat, dtype="<f4").reshape(len(combined), int(list_size))
     return np.asarray(vec_col.to_pylist(), dtype="<f4")
 
 
@@ -485,8 +486,8 @@ class SqliteNumpyVaultIndex:
         root: Path | None = None,
         embedder: Any | None = None,
     ) -> SqliteNumpyVaultIndex:
-        """Materialize a SQLite+numpy index directly from an existing LanceDB `chunks` table."""
-        index = Index(vault, root, backend="lancedb")
+        """Materialize a standalone SQLite+numpy eval index from the existing `Index` table."""
+        index = Index(vault, root)
         manifest = index.manifest()
         if manifest is None:
             raise IndexMissingError("检索索引还没建", hint="运行 kg index rebuild")
@@ -1070,8 +1071,8 @@ def compare_vault_backends(
     embed_p50_ms = _percentile(embed_times, 0.5)
     embed_p95_ms = _percentile(embed_times, 0.95)
 
-    # 1. Measure LanceDB backend
-    lancedb_bytes = _dir_bytes(index.root / "lancedb")
+    # 1. Measure primary production SQLite backend
+    lancedb_bytes = _sqlite_total_bytes(index.sqlite_path)
     gc.collect()
     lance_rss_before = read_process_rss_mb()
     searcher = Searcher(

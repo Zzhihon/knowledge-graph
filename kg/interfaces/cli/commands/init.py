@@ -36,9 +36,9 @@ def run_init_command(*, console: Console) -> None:
     ]
 
     system_dirs = [
-        "indexes",
-        "indexes/weaviate",
-        "indexes/surrealdb",
+        ".kg/index",
+        ".kg/plane",
+        ".kg/memory",
     ]
 
     all_dirs = required_dirs + system_dirs

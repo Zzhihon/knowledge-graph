@@ -144,7 +144,7 @@ def _build_synthetic_vault(vault: Path, monkeypatch: pytest.MonkeyPatch) -> _Stu
         "# 过期记录\n\n网关大文件上传内存溢出排查草稿，已过时。",
     )
     embedder = _StubEmbedder()
-    Index(vault).rebuild(embedder, backend="lancedb")
+    Index(vault).rebuild(embedder)
     return embedder
 
 

@@ -13,11 +13,19 @@ from __future__ import annotations
 import contextlib
 import json
 import sqlite3
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+
+from kg.core.vectors import (
+    encode_vector as encode_vector,
+)
+from kg.core.vectors import (
+    normalize_matrix as normalize_matrix,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -158,25 +166,16 @@ _SCHEMA_SQL: tuple[str, ...] = (
         INSERT INTO artifacts_fts(rowid, tokens) VALUES (new.rowid, new.tokens);
     END
     """,
+    """
+    CREATE TABLE IF NOT EXISTS entry_links (
+        src  TEXT NOT NULL,
+        dst  TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'wikilink',
+        PRIMARY KEY (src, dst, kind)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_entry_links_dst ON entry_links(dst)",
 )
-
-
-def encode_vector(vec: Any) -> tuple[bytes, int]:
-    """Encode a 1D vector as little-endian float32 bytes."""
-    arr = np.asarray(vec, dtype="<f4").reshape(-1)
-    if arr.size == 0:
-        raise ValueError("vector must be non-empty")
-    return arr.tobytes(), int(arr.size)
-
-
-def normalize_matrix(vecs: list[np.ndarray], dim: int) -> np.ndarray:
-    """Stack vectors into an L2-normalized contiguous `(N, dim)` float32 matrix."""
-    if not vecs or dim <= 0:
-        return np.empty((0, max(dim, 0)), dtype=np.float32)
-    mat = np.vstack(vecs).astype(np.float32, copy=False)
-    norms = np.linalg.norm(mat, axis=1, keepdims=True)
-    norms = np.where(norms == 0.0, 1.0, norms)
-    return mat / norms
 
 
 def build_fts_query(tokens: Sequence[str]) -> str:
@@ -374,13 +373,414 @@ def clear_artifacts(db_path: Path) -> None:
 
 
 def count_rows(db_path: Path, table: str) -> int:
-    """Return row count of `chunks` or `artifacts` (0 if db absent)."""
-    if table not in ("chunks", "artifacts"):
+    """Return row count of `chunks`, `artifacts`, or `entry_links` (0 if db absent)."""
+    if table not in ("chunks", "artifacts", "entry_links"):
         raise ValueError(f"unsupported table: {table}")
     if not db_path.exists():
         return 0
     with contextlib.closing(connect_ro(db_path)) as conn:
-        return int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+        try:
+            return int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+        except sqlite3.OperationalError:
+            return 0
+
+
+# ── Entry link graph (`entry_links`) & vector similarity queries ───────────────────────────────
+
+
+def replace_entry_links(db_path: Path, links: Sequence[tuple[str, str, str]]) -> int:
+    """Atomically replace all rows in `entry_links` and return the resulting edge count."""
+    unique = sorted({(str(s), str(d), str(k)) for s, d, k in links if s and d and s != d})
+    with contextlib.closing(connect_rw(db_path)) as conn:
+        with conn:
+            conn.execute("DELETE FROM entry_links")
+            if unique:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO entry_links(src, dst, kind) VALUES (?, ?, ?)",
+                    unique,
+                )
+        return int(conn.execute("SELECT COUNT(*) FROM entry_links").fetchone()[0])
+
+
+def update_entry_links(
+    db_path: Path,
+    delete_src_ids: Iterable[str],
+    new_links: Sequence[tuple[str, str, str]],
+) -> int:
+    """Atomically replace outbound `entry_links` for `delete_src_ids` and insert `new_links`."""
+    gone = sorted({str(s) for s in delete_src_ids if s})
+    unique = sorted({(str(s), str(d), str(k)) for s, d, k in new_links if s and d and s != d})
+    with contextlib.closing(connect_rw(db_path)) as conn:
+        with conn:
+            for i in range(0, len(gone), 200):
+                batch = gone[i : i + 200]
+                placeholders = ", ".join("?" for _ in batch)
+                conn.execute(f"DELETE FROM entry_links WHERE src IN ({placeholders})", batch)
+            if unique:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO entry_links(src, dst, kind) VALUES (?, ?, ?)",
+                    unique,
+                )
+        return int(conn.execute("SELECT COUNT(*) FROM entry_links").fetchone()[0])
+
+
+def list_entry_links(
+    db_path: Path,
+    *,
+    src: str | None = None,
+    dst: str | None = None,
+    kind: str | None = None,
+) -> list[dict[str, str]]:
+    """List edges from `entry_links` matching optional `src`, `dst`, `kind` filters."""
+    if not db_path.exists():
+        return []
+    where: list[str] = []
+    params: list[Any] = []
+    if src is not None:
+        where.append("src = ?")
+        params.append(src)
+    if dst is not None:
+        where.append("dst = ?")
+        params.append(dst)
+    if kind is not None:
+        where.append("kind = ?")
+        params.append(kind)
+    sql = "SELECT src, dst, kind FROM entry_links"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY src, dst, kind"
+    with contextlib.closing(connect_ro(db_path)) as conn:
+        try:
+            rows = conn.execute(sql, params).fetchall()
+        except sqlite3.OperationalError:
+            return []
+    return [{"src": str(r["src"]), "dst": str(r["dst"]), "kind": str(r["kind"])} for r in rows]
+
+
+def get_entry_relations(
+    db_path: Path,
+    entry_id: str,
+    *,
+    direction: str = "both",
+    kind: str | None = None,
+) -> list[dict[str, str]]:
+    """Return `[{target_id, rel_type, direction}]` for `entry_id` from `entry_links`."""
+    if not db_path.exists():
+        return []
+    out: list[dict[str, str]] = []
+    if direction in ("out", "both"):
+        for e in list_entry_links(db_path, src=entry_id, kind=kind):
+            out.append({"target_id": e["dst"], "rel_type": e["kind"], "direction": "out"})
+    if direction in ("in", "both"):
+        for e in list_entry_links(db_path, dst=entry_id, kind=kind):
+            out.append({"target_id": e["src"], "rel_type": e["kind"], "direction": "in"})
+    return out
+
+
+def _entry_meta_from_chunk_row(row: sqlite3.Row) -> dict[str, Any]:
+    raw_dom = row["domain"]
+    try:
+        domains = json.loads(raw_dom) if raw_dom else []
+    except ValueError:
+        domains = []
+    if not isinstance(domains, list):
+        domains = [str(domains)]
+    conf = float(row["confidence"])
+    return {
+        "id": str(row["entry_id"]),
+        "title": str(row["title"]),
+        "domain": [str(d) for d in domains if d is not None],
+        "entry_type": str(row["type"]),
+        "status": str(row["status"]),
+        "confidence": conf if conf >= 0.0 else None,
+        "file_path": str(row["path"]),
+        "depth": "",
+        "tags": [],
+    }
+
+
+def get_entry_metadata(db_path: Path, entry_id: str) -> dict[str, Any] | None:
+    """Return distinct entry metadata from `chunks` for `entry_id`."""
+    if not db_path.exists():
+        return None
+    with contextlib.closing(connect_ro(db_path)) as conn:
+        row = conn.execute(
+            "SELECT entry_id, title, domain, type, status, confidence, path"
+            " FROM chunks WHERE entry_id = ? ORDER BY rowid ASC LIMIT 1",
+            (entry_id,),
+        ).fetchone()
+    return _entry_meta_from_chunk_row(row) if row else None
+
+
+def list_all_entry_metadata(db_path: Path) -> list[dict[str, Any]]:
+    """Return one metadata dict per distinct indexed `entry_id` in `vault.db`."""
+    if not db_path.exists():
+        return []
+    with contextlib.closing(connect_ro(db_path)) as conn:
+        rows = conn.execute(
+            "SELECT entry_id, title, domain, type, status, confidence, path"
+            " FROM chunks GROUP BY entry_id ORDER BY entry_id ASC"
+        ).fetchall()
+    return [_entry_meta_from_chunk_row(r) for r in rows]
+
+
+def _load_entry_vectors(db_path: Path) -> tuple[list[dict[str, Any]], np.ndarray]:
+    """Load one L2-normalized vector per distinct entry_id (first chunk per entry)."""
+    if not db_path.exists():
+        return [], np.empty((0, 0), dtype=np.float32)
+    with contextlib.closing(connect_ro(db_path)) as conn:
+        raw_rows = conn.execute(
+            "SELECT entry_id, title, domain, type, status, confidence, path, vector, vector_dim"
+            " FROM chunks GROUP BY entry_id ORDER BY rowid ASC"
+        ).fetchall()
+    entries: list[dict[str, Any]] = []
+    vecs: list[np.ndarray] = []
+    dim = 0
+    for r in raw_rows:
+        entries.append(_entry_meta_from_chunk_row(r))
+        dim = int(r["vector_dim"])
+        vecs.append(np.frombuffer(r["vector"], dtype="<f4").copy())
+    return entries, normalize_matrix(vecs, dim)
+
+
+def search_by_vector(
+    db_path: Path,
+    query_vector: Any,
+    *,
+    top_k: int = 5,
+    exclude_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Cosine top-k entry search directly against `vault.db` float32 vectors."""
+    entries, mat = _load_entry_vectors(db_path)
+    if not entries or mat.size == 0 or top_k <= 0:
+        return []
+    q = np.asarray(query_vector, dtype=np.float32).reshape(-1)
+    if q.shape[0] != mat.shape[1]:
+        return []
+    norm = float(np.linalg.norm(q))
+    if norm == 0.0:
+        return []
+    scores = mat @ (q / norm)
+    order = np.argsort(-scores, kind="stable")
+    skip = exclude_ids or set()
+    hits: list[dict[str, Any]] = []
+    for idx in order:
+        item = entries[int(idx)]
+        eid = item["id"]
+        if eid in skip:
+            continue
+        hits.append({
+            "entry_id": eid,
+            "title": item["title"],
+            "score": float(scores[int(idx)]),
+            "domain": item["domain"],
+            "metadata": {"file_path": item["file_path"], "title": item["title"]},
+        })
+        if len(hits) >= top_k:
+            break
+    return hits
+
+
+def search_similar_entries(
+    db_path: Path,
+    entry_id: str,
+    *,
+    top_k: int = 5,
+) -> list[dict[str, Any]]:
+    """Find top-k most similar entries to `entry_id` using stored vectors in `vault.db`."""
+    entries, mat = _load_entry_vectors(db_path)
+    if not entries or mat.size == 0 or top_k <= 0:
+        return []
+    pos = next((i for i, e in enumerate(entries) if e["id"] == entry_id), None)
+    if pos is None:
+        return []
+    scores = mat @ mat[pos]
+    order = np.argsort(-scores, kind="stable")
+    hits: list[dict[str, Any]] = []
+    for idx in order:
+        i = int(idx)
+        if i == pos:
+            continue
+        item = entries[i]
+        hits.append({
+            "entry_id": item["id"],
+            "title": item["title"],
+            "score": float(scores[i]),
+            "domain": item["domain"],
+            "metadata": {"file_path": item["file_path"]},
+        })
+        if len(hits) >= top_k:
+            break
+    return hits
+
+
+def search_cross_domain_entries(
+    db_path: Path,
+    *,
+    min_similarity: float = 0.6,
+    top_k_per_entry: int = 3,
+) -> list[tuple[str, str, float]]:
+    """Find deduplicated `(entry_a_id, entry_b_id, similarity)` pairs across disjoint domains."""
+    entries, mat = _load_entry_vectors(db_path)
+    n = len(entries)
+    if n < 2 or mat.size == 0:
+        return []
+    domains_by_idx = [{d.lower() for d in e["domain"] if d} for e in entries]
+    sim_matrix = mat @ mat.T
+    seen: set[tuple[str, str]] = set()
+    pairs: list[tuple[str, str, float]] = []
+    for i in range(n):
+        if not domains_by_idx[i]:
+            continue
+        row = sim_matrix[i]
+        order = np.argsort(-row, kind="stable")
+        found = 0
+        for idx in order:
+            j = int(idx)
+            if j == i:
+                continue
+            score = float(row[j])
+            if score < min_similarity:
+                break
+            if not domains_by_idx[j] or (domains_by_idx[i] & domains_by_idx[j]):
+                continue
+            eid_a, eid_b = entries[i]["id"], entries[j]["id"]
+            pair_key = (eid_a, eid_b) if eid_a < eid_b else (eid_b, eid_a)
+            if pair_key not in seen:
+                seen.add(pair_key)
+                pairs.append((eid_a, eid_b, score))
+            found += 1
+            if found >= top_k_per_entry:
+                break
+    pairs.sort(key=lambda item: -item[2])
+    return pairs
+
+
+class VaultGraph:
+    """SQLite `vault.db` (`entry_links` + `chunks`) graph reader with live vault fallback.
+
+    Drop-in replacement for legacy SurrealDB `GraphStore` read operations.
+    """
+
+    def __init__(self, db_path: Path, vault_path: Path | None = None) -> None:
+        self.db_path = db_path
+        self.vault_path = vault_path
+        self._fallback_loaded = False
+        self._fallback_entries: dict[str, dict[str, Any]] = {}
+        self._fallback_edges: list[tuple[str, str, str]] = []
+
+    def connect(self) -> None:
+        """No-op for compatibility (each query opens a short-lived RO connection)."""
+
+    def close(self) -> None:
+        """No-op for compatibility."""
+
+    def __enter__(self) -> VaultGraph:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def _use_db(self) -> bool:
+        return self.db_path.exists() and count_rows(self.db_path, "chunks") > 0
+
+    def _ensure_fallback(self) -> None:
+        if self._fallback_loaded or self.vault_path is None:
+            return
+        from kg.vault.store import extract_entry_links, load_entries
+
+        self._fallback_loaded = True
+        for raw in load_entries(self.vault_path):
+            meta = raw["metadata"]
+            eid = str(meta.get("id") or "").strip()
+            if not eid:
+                continue
+            dom = meta.get("domain") or []
+            domains = [dom] if isinstance(dom, str) else [str(d) for d in dom if d]
+            self._fallback_entries[eid] = {
+                "id": eid,
+                "title": str(meta.get("title") or eid),
+                "domain": domains,
+                "entry_type": str(meta.get("type") or ""),
+                "depth": str(meta.get("depth") or ""),
+                "status": str(meta.get("status") or ""),
+                "confidence": meta.get("confidence"),
+                "tags": list(meta.get("tags") or []),
+                "file_path": raw["relative_path"],
+            }
+            self._fallback_edges.extend(extract_entry_links(eid, meta, raw["content"]))
+
+    def get_entry(self, entry_id: str) -> dict[str, Any] | None:
+        if self._use_db():
+            return get_entry_metadata(self.db_path, entry_id)
+        self._ensure_fallback()
+        return self._fallback_entries.get(entry_id)
+
+    def list_entries(self) -> list[dict[str, Any]]:
+        if self._use_db():
+            return list_all_entry_metadata(self.db_path)
+        self._ensure_fallback()
+        return list(self._fallback_entries.values())
+
+    def list_edges(self) -> list[dict[str, str]]:
+        if self._use_db():
+            return list_entry_links(self.db_path)
+        self._ensure_fallback()
+        return [{"src": s, "dst": d, "kind": k} for s, d, k in self._fallback_edges]
+
+    def get_relations(
+        self,
+        entry_id: str,
+        *,
+        rel_type: str | None = None,
+        direction: str = "both",
+    ) -> list[dict[str, str]]:
+        if self._use_db():
+            return get_entry_relations(
+                self.db_path, entry_id, direction=direction, kind=rel_type
+            )
+        self._ensure_fallback()
+        out: list[dict[str, str]] = []
+        for s, d, k in self._fallback_edges:
+            if rel_type is not None and k != rel_type:
+                continue
+            if direction in ("out", "both") and s == entry_id:
+                out.append({"target_id": d, "rel_type": k, "direction": "out"})
+            if direction in ("in", "both") and d == entry_id:
+                out.append({"target_id": s, "rel_type": k, "direction": "in"})
+        return out
+
+    def traverse(
+        self,
+        entry_id: str,
+        *,
+        depth: int = 2,
+        direction: str = "out",
+    ) -> list[dict[str, Any]]:
+        """BFS traversal returning reachable nodes up to `depth` hops."""
+        visited: set[str] = {entry_id}
+        queue: deque[tuple[str, int]] = deque([(entry_id, 0)])
+        nodes: list[dict[str, Any]] = []
+        while queue:
+            current, dist = queue.popleft()
+            if dist >= depth:
+                continue
+            for rel in self.get_relations(current, direction=direction):
+                tid = rel["target_id"]
+                if tid in visited:
+                    continue
+                visited.add(tid)
+                meta = self.get_entry(tid) or {"id": tid, "title": tid, "entry_type": ""}
+                nodes.append({**meta, "_entry_id": tid, "_hop": dist + 1})
+                queue.append((tid, dist + 1))
+        return nodes
+
+    def neighborhood(self, entry_id: str, *, depth: int = 2) -> dict[str, Any]:
+        """Return `{"center": ..., "nodes": [...]}` for up to `depth` undirected hops."""
+        return {
+            "center": self.get_entry(entry_id),
+            "nodes": self.traverse(entry_id, depth=depth, direction="both"),
+        }
 
 
 def _decode_chunk_row(row: sqlite3.Row) -> dict[str, Any]:
@@ -528,6 +928,9 @@ def bm25_artifacts(
 @dataclass(frozen=True)
 class _ColumnView:
     values: list[Any]
+
+    def __len__(self) -> int:
+        return len(self.values)
 
     def to_pylist(self) -> list[Any]:
         return list(self.values)

@@ -70,21 +70,20 @@ def find_backlinks(
 
 
 def _graph_backlinks(entry_id: str, config: ProjectConfig) -> list[Backlink]:
-    """Find backlinks via SurrealDB inbound graph relations."""
+    """Find backlinks via SQLite `vault.db` `entry_links` inbound edges."""
     try:
-        from agents.graph_store import get_graph_store
+        from kg.retrieval.index import Index
+        from kg.retrieval.sqlite_store import VaultGraph
 
-        gs = get_graph_store(config)
-        gs.connect()
+        gs = VaultGraph(Index(config.vault_path).sqlite_path, config.vault_path)
     except Exception:
         return []
 
     backlinks: list[Backlink] = []
-    try:
+    with gs:
         relations = gs.get_relations(entry_id, direction="in")
         for rel in relations:
-            source_id = rel["target_id"]  # "in" direction: target_id is the source
-            # Look up source entry metadata
+            source_id = rel["target_id"]
             source_entry = gs.get_entry(source_id)
             source_title = ""
             source_domain = ""
@@ -101,12 +100,8 @@ def _graph_backlinks(entry_id: str, config: ProjectConfig) -> list[Backlink]:
                 source_title=source_title or source_id,
                 source_domain=source_domain,
                 link_type="graph_relation",
-                rel_type=rel.get("rel_type", "references"),
+                rel_type=rel.get("rel_type", "wikilink"),
             ))
-    except Exception:
-        pass
-    finally:
-        gs.close()
 
     return backlinks
 

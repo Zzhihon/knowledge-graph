@@ -17,8 +17,6 @@ from typing import Any, Literal
 import frontmatter
 
 from agents.config import ProjectConfig, load_config
-from agents.embeddings import embed_single
-from agents.vector_store import VectorStore, get_vector_store
 
 logger = logging.getLogger(__name__)
 
@@ -67,45 +65,42 @@ def assess_entries(
 
     results: list[QualityAssessment] = []
 
-    # Open VectorStore once for all novelty checks in this batch.
-    # Uses the module-level lock to prevent concurrent store access
-    # when multiple threads call assess_entries concurrently.
+    from kg.retrieval.index import Index
+    from kg.retrieval.models import Embedder
+    from kg.retrieval.sqlite_store import count_rows
+
+    db_path = Index(config.vault_path).sqlite_path
+    has_index = db_path.exists() and count_rows(db_path, "chunks") > 0
+    embedder: Any = Embedder() if has_index else None
+
     with _store_lock:
-        try:
-            store = get_vector_store(config)
-        except Exception:
-            logger.warning("无法打开向量数据库，跳过新颖度检测", exc_info=True)
-            store = None
+        for entry in extracted:
+            quality = _compute_quality(entry)
+            novelty, target_id, target_path = _compute_novelty(
+                entry, config, db_path if has_index else None, embedder
+            )
 
-        try:
-            for entry in extracted:
-                quality = _compute_quality(entry)
-                novelty, target_id, target_path = _compute_novelty(entry, config, store)
+            if quality < quality_threshold:
+                action: Literal["create", "merge", "skip"] = "skip"
+                reason = f"质量分 {quality:.2f} 低于阈值 {quality_threshold}"
+            elif novelty < novelty_threshold:
+                action = "merge"
+                reason = (
+                    f"新颖度 {novelty:.2f} 低于阈值 {novelty_threshold}，与已有条目相似"
+                )
+            else:
+                action = "create"
+                reason = f"质量 {quality:.2f}, 新颖度 {novelty:.2f} — 满足创建条件"
 
-                if quality < quality_threshold:
-                    action: Literal["create", "merge", "skip"] = "skip"
-                    reason = f"质量分 {quality:.2f} 低于阈值 {quality_threshold}"
-                elif novelty < novelty_threshold:
-                    action = "merge"
-                    reason = (
-                        f"新颖度 {novelty:.2f} 低于阈值 {novelty_threshold}，与已有条目相似"
-                    )
-                else:
-                    action = "create"
-                    reason = f"质量 {quality:.2f}, 新颖度 {novelty:.2f} — 满足创建条件"
-
-                results.append(QualityAssessment(
-                    entry=entry,
-                    action=action,
-                    novelty_score=novelty,
-                    quality_score=quality,
-                    reason=reason,
-                    merge_target_id=target_id if action == "merge" else None,
-                    merge_target_path=target_path if action == "merge" else None,
-                ))
-        finally:
-            if store is not None:
-                store.close()
+            results.append(QualityAssessment(
+                entry=entry,
+                action=action,
+                novelty_score=novelty,
+                quality_score=quality,
+                reason=reason,
+                merge_target_id=target_id if action == "merge" else None,
+                merge_target_path=target_path if action == "merge" else None,
+            ))
 
     return results
 
@@ -113,43 +108,34 @@ def assess_entries(
 def _compute_novelty(
     entry: dict[str, Any],
     config: ProjectConfig,
-    store: VectorStore | None = None,
+    db_path: Path | None = None,
+    embedder: Any = None,
 ) -> tuple[float, str | None, Path | None]:
-    """Measure how novel an entry is relative to existing knowledge.
-
-    Embeds title + key insights, searches Weaviate for the most similar
-    existing entry, and returns ``1 - best_similarity``.
-
-    Args:
-        entry: Extracted entry dict.
-        config: Project configuration.
-        store: Pre-opened VectorStore (avoids repeated open/close).
-
-    Returns:
-        (novelty_score, best_match_entry_id, best_match_file_path)
-    """
-    if store is None:
+    """Measure how novel an entry is relative to existing knowledge in `vault.db`."""
+    if db_path is None or embedder is None:
         return 1.0, None, None
 
     title = entry.get("title", "")
     insights = entry.get("key_insights", [])
-    query_text = title + " " + " ".join(insights)
+    query_text = title + " " + " ".join(str(i) for i in insights)
 
     if not query_text.strip():
         return 1.0, None, None
 
     try:
-        embedding = embed_single(query_text)
-        hits = store.search(embedding, top_k=1)
+        from kg.retrieval.sqlite_store import search_by_vector
+
+        embedding = embedder.query(query_text)
+        hits = search_by_vector(db_path, embedding, top_k=1)
 
         if not hits:
             return 1.0, None, None
 
         best = hits[0]
-        similarity = best.get("score", 0.0)
-        entry_id = best.get("entry_id", "")
-        file_path_str = best.get("metadata", {}).get("file_path", "")
-        file_path = Path(file_path_str) if file_path_str else None
+        similarity = float(best.get("score", 0.0))
+        entry_id = str(best.get("entry_id", ""))
+        rel_path = str(best.get("metadata", {}).get("file_path", ""))
+        file_path = (config.vault_path / rel_path) if rel_path else None
 
         novelty = max(0.0, 1.0 - similarity)
         return novelty, entry_id, file_path

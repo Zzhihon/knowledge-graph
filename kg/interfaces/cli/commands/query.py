@@ -1,11 +1,13 @@
-"""`kg query` command handler extracted from the legacy CLI module."""
+"""`kg query` command handler backed by canonical SQLite `vault.db` retrieval."""
 
 from __future__ import annotations
 
 import json
 import sys
+from typing import TYPE_CHECKING
 
-from rich.console import Console
+if TYPE_CHECKING:
+    from rich.console import Console
 
 
 def run_query_command(
@@ -26,20 +28,14 @@ def run_query_command(
 
         count = build_index()
         console.print(f"[green]索引构建完成，共 {count} 个条目。[/]")
-        console.print("[dim]提示: 推荐使用 `kg sync` 同时构建向量索引和图数据库。[/]")
         return
 
     from kg.application.services.search_service import print_results, search
 
-    if output_format == "json":
-        import agents.query as query_module
-
-        query_module.console = Console(stderr=True)
-
     if not question:
         console.print("[red]请提供查询问题，或使用 --build 构建索引。[/]")
         console.print("用法: kg query '你的问题' [选项]")
-        console.print("[dim]提示: 首次使用前请先运行 `kg sync` 构建索引。[/]")
+        console.print("[dim]提示: 首次使用前请先运行 `kg index rebuild` 构建索引。[/]")
         sys.exit(1)
 
     filters: dict[str, str] = {}

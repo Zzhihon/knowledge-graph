@@ -25,7 +25,6 @@ _EVAL_RETRIEVER_CHOICES = (
     "current",
     "bm25",
     "jieba-bm25",
-    "jieba-bm25s",
     "vector",
     "hybrid",
     "hybrid-rerank",

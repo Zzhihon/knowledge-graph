@@ -71,7 +71,7 @@ def test_graph_handler_mermaid_writes_output_file(tmp_path) -> None:
             "kg.interfaces.cli.commands.graph.load_config",
             return_value=SimpleNamespace(vault_path=tmp_path),
         ),
-        patch("agents.graph_store.get_graph_store", return_value=graph_store),
+        patch("kg.interfaces.cli.commands.graph._open_graph", return_value=graph_store),
         patch("agents.graph_viz.build_graph_data", return_value={"nodes": [], "edges": []}),
         patch("agents.graph_viz.to_mermaid", return_value="graph TD\nA-->B"),
     ):

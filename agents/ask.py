@@ -91,25 +91,19 @@ def _load_entry_content(file_path: str) -> str:
 
 
 def _get_graph_neighbors(entry_id: str, config: ProjectConfig) -> list[str]:
-    """Get 1-hop neighbor titles from the graph store."""
+    """Get 1-hop neighbor titles from SQLite `vault.db` `entry_links`."""
     try:
-        from agents.graph_store import get_graph_store
+        from kg.retrieval.index import Index
+        from kg.retrieval.sqlite_store import VaultGraph
 
-        gs = get_graph_store(config)
-        gs.connect()
-        try:
+        with VaultGraph(Index(config.vault_path).sqlite_path, config.vault_path) as gs:
             relations = gs.get_relations(entry_id, direction="both")
             titles: list[str] = []
             for rel in relations:
                 target_id = rel["target_id"]
                 entry = gs.get_entry(target_id)
-                if entry:
-                    titles.append(entry.get("title", target_id))
-                else:
-                    titles.append(target_id)
+                titles.append(entry.get("title", target_id) if entry else target_id)
             return titles
-        finally:
-            gs.close()
     except Exception:
         return []
 
@@ -298,11 +292,11 @@ def _auto_ingest_qa(
     try:
         import frontmatter as fm
 
-        from agents.query import _detect_domains
         from agents.utils import generate_id, get_entry_dir
+        from kg.retrieval.service import detect_domains
 
         # Detect domains from question
-        domains = _detect_domains(question)
+        domains = detect_domains(question)
         domain = domains[0] if domains else "general"
 
         # Generate ID and target path

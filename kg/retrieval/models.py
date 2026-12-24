@@ -12,13 +12,14 @@ answer, calls fall back to loading the model here and retry the server after a p
 
 from __future__ import annotations
 
-import base64
 import logging
 import os
 import threading
 import time
 from typing import TYPE_CHECKING, Any
 
+from kg.core.vectors import decode_array as decode_array
+from kg.core.vectors import encode_array as encode_array
 from kg.retrieval.errors import EmbeddingError, RerankError
 
 if TYPE_CHECKING:
@@ -83,20 +84,6 @@ def _remote(path: str, body: dict[str, Any], server: str) -> dict[str, Any] | No
         logger.warning("model server %s failed (%s); using local models for %.0fs",
                        server, exc, _RETRY_AFTER)
         return None
-
-
-def encode_array(vecs: np.ndarray) -> dict[str, Any]:
-    import numpy as np
-
-    vecs = np.ascontiguousarray(vecs, dtype=np.float32)
-    return {"shape": list(vecs.shape), "data": base64.b64encode(vecs.tobytes()).decode()}
-
-
-def decode_array(payload: dict[str, Any]) -> np.ndarray:
-    import numpy as np
-
-    raw = base64.b64decode(payload["data"])
-    return np.frombuffer(raw, dtype=np.float32).reshape(payload["shape"]).copy()
 
 
 def _device() -> str:

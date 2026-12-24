@@ -103,14 +103,6 @@ class Hit:
         }
 
 
-def _sql_quote(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
-
-
-def _sql_in(values: tuple[str, ...]) -> str:
-    return ", ".join(_sql_quote(v) for v in values)
-
-
 @dataclass(frozen=True)
 class _FilterSpec:
     domains: tuple[str, ...] | None = None
@@ -209,7 +201,7 @@ class Searcher:
         *,
         mode: str = "hybrid",
         rerank: bool = False,
-        bm25: str = "lance",
+        bm25: str = "sqlite",
         root: Path | None = None,
         embedder: Embedder | None = None,
         reranker: Reranker | None = None,
@@ -238,97 +230,39 @@ class Searcher:
                 hint="换回同一个模型，或 kg index rebuild",
             )
         self.reranker = reranker or (Reranker() if rerank else None)
-        self.backend = self.index.resolved_backend(manifest)
+        self.backend = "sqlite"
         self._known_domains: set[str] = set()
         self.rows: dict[str, dict[str, Any]] = {}
-        self.table: Any = None
-        self.art_table: Any = None
         self._table_cols: set[str] = set()
         self._entry_chunk_ids: list[str] = []
         self._entry_matrix: np.ndarray = np.empty((0, 0), dtype=np.float32)
         self._art_chunk_ids: list[str] = []
         self._art_matrix: np.ndarray = np.empty((0, 0), dtype=np.float32)
 
-        if self.backend == "sqlite":
-            if not self.index.sqlite_path.exists():
-                raise IndexMissingError("检索索引表不存在", hint="运行 kg index rebuild")
-            data, self._entry_chunk_ids, self._entry_matrix = sqlite_store.load_chunks_with_vectors(
-                self.index.sqlite_path
-            )
-            if not data:
-                raise IndexMissingError("检索索引表不存在", hint="运行 kg index rebuild")
-            self._entry_chunk_count = len(data)
-            self._table_cols = {
-                "chunk_id", "entry_id", "path", "title", "heading", "type", "domain", "body",
-                "tokens", *_V2_ENTRY_COLS,
-            }
-            for row in data:
-                for dom in row.get("domain") or ():
-                    if dom is not None:
-                        self._known_domains.add(str(dom))
-                self.rows[row["chunk_id"]] = row
-            art_rows, self._art_chunk_ids, self._art_matrix = (
-                sqlite_store.load_artifacts_with_vectors(self.index.sqlite_path)
-            )
-            for row in art_rows:
-                self.rows[row["chunk_id"]] = row
-            self._has_artifacts = bool(art_rows)
-        else:
-            self.table = self.index.table()
-            self._table_cols = set(self.table.schema.names)
-            base_cols = [
-                "chunk_id", "entry_id", "path", "title", "heading", "type", "domain", "body",
-                "tokens",
-            ]
-            cols = base_cols + [c for c in _V2_ENTRY_COLS if c in self._table_cols]
-            data = self.table.to_arrow().select(cols).to_pylist()
-            self._entry_chunk_count = len(data)
-            for raw in data:
-                row = dict(raw)
-                row["kind"] = "entry"
-                row["status"] = str(row["status"]) if row.get("status") is not None else ""
-                raw_conf = row.get("confidence")
-                row["confidence"] = float(raw_conf) if raw_conf is not None else -1.0
-                row["scope"] = str(row.get("scope") or "personal")
-                row["supersedes"] = (
-                    str(row["supersedes"]) if row.get("supersedes") is not None else ""
-                )
-                row["source_date"] = (
-                    str(row["source_date"]) if row.get("source_date") is not None else ""
-                )
-                row["board_dir"] = str(row.get("board_dir") or row["path"].split("/", 1)[0])
-                for dom in row.get("domain") or ():
-                    if dom is not None:
-                        self._known_domains.add(str(dom))
-                self.rows[row["chunk_id"]] = row
-            self.art_table = self.index.artifact_table()
-            if self.art_table is not None and not self.art_table.count_rows():
-                self.art_table = None
-            self._has_artifacts = self.art_table is not None
-            if self.art_table is not None:
-                acols = [
-                    "chunk_id", "entry_id", "path", "title", "heading", "type", "body", "url",
-                    "project", "sensitive",
-                ]
-                for r in self.art_table.to_arrow().select(acols).to_pylist():
-                    self.rows[r["chunk_id"]] = r | {
-                        "kind": "artifact",
-                        "domain": [],
-                        "status": "",
-                        "confidence": -1.0,
-                        "scope": "personal",
-                        "supersedes": "",
-                        "source_date": "",
-                        "board_dir": "",
-                    }
+        if not self.index.sqlite_path.exists():
+            raise IndexMissingError("检索索引表不存在", hint="运行 kg index rebuild")
+        data, self._entry_chunk_ids, self._entry_matrix = sqlite_store.load_chunks_with_vectors(
+            self.index.sqlite_path
+        )
+        if not data:
+            raise IndexMissingError("检索索引表不存在", hint="运行 kg index rebuild")
+        self._entry_chunk_count = len(data)
+        self._table_cols = {
+            "chunk_id", "entry_id", "path", "title", "heading", "type", "domain", "body",
+            "tokens", *_V2_ENTRY_COLS,
+        }
+        for row in data:
+            for dom in row.get("domain") or ():
+                if dom is not None:
+                    self._known_domains.add(str(dom))
+            self.rows[row["chunk_id"]] = row
+        art_rows, self._art_chunk_ids, self._art_matrix = (
+            sqlite_store.load_artifacts_with_vectors(self.index.sqlite_path)
+        )
+        for row in art_rows:
+            self.rows[row["chunk_id"]] = row
+        self._has_artifacts = bool(art_rows)
         add_terms(manifest.get("terms", []))
-        self._bm25: Any = None
-        if bm25 == "bm25s":
-            import bm25s
-
-            self._bm25_ids = [r["chunk_id"] for r in data]
-            self._bm25 = bm25s.BM25()
-            self._bm25.index([r["tokens"].split() for r in data], show_progress=False)
 
     # ── freshness ──────────────────────────────────────────────────────
 
@@ -353,75 +287,6 @@ class Searcher:
 
     # ── lists ──────────────────────────────────────────────────────────
 
-    def _tables(self, kinds: tuple[str, ...]) -> list[Any]:
-        tables = [self.table] if "entry" in kinds else []
-        if "artifact" in kinds and self.art_table is not None:
-            tables.append(self.art_table)
-        return tables
-
-    def _entry_where(self, spec: _FilterSpec,
-                     deleted: set[str] | None = None) -> tuple[str | None, bool, bool]:
-        """Build a LanceDB pre-filter SQL predicate for `self.table`.
-
-        Returns `(where_sql, impossible, unpushed)`:
-        - `impossible`: True when no entry row can satisfy `spec` (skip querying `self.table`).
-        - `unpushed`: True when a filter could not be pushed into SQL (e.g. a legacy v1 table
-          without v2 columns) and must be filtered in Python before taking the top `n`.
-        """
-        clauses: list[str] = []
-        unpushed = False
-
-        if spec.statuses is not None:
-            if "status" in self._table_cols:
-                clauses.append(f"status IN ({_sql_in(spec.statuses)})")
-            elif "" not in spec.statuses:
-                return None, True, False
-        elif not spec.include_inactive and "status" in self._table_cols:
-            clauses.append(f"status NOT IN ({_sql_in(INACTIVE_STATUSES)})")
-
-        if spec.scope is not None:
-            if "scope" in self._table_cols:
-                clauses.append(f"scope = {_sql_quote(spec.scope)}")
-            elif spec.scope != "personal":
-                return None, True, False
-
-        if spec.types is not None:
-            if "type" in self._table_cols:
-                clauses.append(f"lower(type) IN ({_sql_in(spec.types)})")
-            else:
-                unpushed = True
-
-        if spec.dirs is not None:
-            if "board_dir" in self._table_cols:
-                clauses.append(f"board_dir IN ({_sql_in(spec.dirs)})")
-            else:
-                unpushed = True
-
-        if spec.min_confidence is not None:
-            if "confidence" in self._table_cols:
-                clauses.append(f"confidence >= {spec.min_confidence!r}")
-            elif spec.min_confidence > -1.0:
-                return None, True, False
-
-        if spec.domains is not None:
-            want = set(spec.domains)
-            variants = tuple(sorted(d for d in self._known_domains if d.lower() in want))
-            if not variants:
-                return None, True, False
-            if "domain" in self._table_cols:
-                exprs = [f"array_has(domain, {_sql_quote(v)})" for v in variants]
-                clauses.append("(" + " OR ".join(exprs) + ")" if len(exprs) > 1 else exprs[0])
-            else:
-                unpushed = True
-
-        if deleted:
-            if "path" in self._table_cols and len(deleted) <= 200:
-                clauses.append(f"path NOT IN ({_sql_in(tuple(sorted(deleted)))})")
-            else:
-                unpushed = True
-
-        return (" AND ".join(clauses) if clauses else None), False, unpushed
-
     @staticmethod
     def _artifact_allowed(spec: _FilterSpec) -> bool:
         if spec.domains is not None or spec.dirs is not None:
@@ -442,29 +307,6 @@ class Searcher:
         if deleted and row["kind"] == "entry" and row["path"] in deleted:
             return False
         return True if spec is None else self._match_spec(row, spec)
-
-    def _run_entry_query(
-        self,
-        builder: Any,
-        score_col: str,
-        n: int,
-        spec: _FilterSpec | None,
-        deleted: set[str] | None,
-    ) -> list[dict[str, Any]]:
-        where_sql, impossible, unpushed = (
-            self._entry_where(spec or _FilterSpec(include_inactive=True), deleted)
-            if (spec is not None or deleted)
-            else (None, False, False)
-        )
-        if impossible:
-            return []
-        if where_sql:
-            builder = builder.where(where_sql, prefilter=True)
-        limit = max(n, self._entry_chunk_count) if unpushed else n
-        res: list[dict[str, Any]] = builder.select(["chunk_id", score_col]).limit(limit).to_list()
-        if unpushed:
-            res = [r for r in res if self._row_ok(r["chunk_id"], spec, deleted)][:n]
-        return res
 
     def _sqlite_entry_where(
         self,
@@ -571,67 +413,21 @@ class Searcher:
         spec: _FilterSpec | None = None,
         deleted: set[str] | None = None,
     ) -> list[tuple[str, float]]:
-        """(chunk id, BM25 score), best first, over the tables of `kinds`."""
+        """(chunk id, BM25 score), best first, over SQLite FTS5 tables of `kinds`."""
         toks = tokenize(query)
         if not toks:
             return []
-        if self._bm25 is not None and kinds == ("entry",):
-            q = [t for t in toks if t in self._bm25.vocab_dict] if hasattr(
-                self._bm25, "vocab_dict") else toks
-            if not q:
-                return []
-            if spec is not None or deleted:
-                mask = np.fromiter(
-                    (self._row_ok(cid, spec, deleted) for cid in self._bm25_ids),
-                    dtype=bool,
-                    count=len(self._bm25_ids),
+        found: list[tuple[str, float]] = []
+        if "entry" in kinds:
+            where_sql, params, impossible = self._sqlite_entry_where(spec, deleted)
+            if not impossible:
+                found += sqlite_store.bm25_chunks(
+                    self.index.sqlite_path, toks, n, where_sql=where_sql, params=params
                 )
-                allowed = int(mask.sum())
-                if not allowed:
-                    return []
-                docs, scores = self._bm25.retrieve(
-                    [q], k=min(n, allowed), weight_mask=mask, show_progress=False
-                )
-                return [
-                    (self._bm25_ids[int(d)], float(np.asarray(s)))
-                    for d, s in zip(docs[0], scores[0], strict=True)
-                    if float(np.asarray(s)) > 0 and mask[int(d)]
-                ]
-            docs, scores = self._bm25.retrieve([q], k=min(n, len(self._bm25_ids)),
-                                               show_progress=False)
-            return [(self._bm25_ids[int(d)], float(np.asarray(s)))
-                    for d, s in zip(docs[0], scores[0], strict=True) if float(np.asarray(s)) > 0]
-
-        if self.backend == "sqlite":
-            found: list[tuple[str, float]] = []
-            if "entry" in kinds:
-                where_sql, params, impossible = self._sqlite_entry_where(spec, deleted)
-                if not impossible:
-                    found += sqlite_store.bm25_chunks(
-                        self.index.sqlite_path, toks, n, where_sql=where_sql, params=params
-                    )
-            if "artifact" in kinds and self._has_artifacts and (
-                spec is None or self._artifact_allowed(spec)
-            ):
-                found += sqlite_store.bm25_artifacts(self.index.sqlite_path, toks, n)
-            return sorted(found, key=lambda x: -x[1])[:n] if len(kinds) > 1 else found
-
-        from lancedb.query import MatchQuery
-
-        found = []
-        for table in self._tables(kinds):
-            if table is self.table:
-                builder = table.search(MatchQuery(" ".join(toks), "tokens"), query_type="fts")
-                res = self._run_entry_query(builder, "_score", n, spec, deleted)
-                found += [(r["chunk_id"], float(r["_score"])) for r in res]
-            else:
-                if spec is not None and not self._artifact_allowed(spec):
-                    continue
-                res = (
-                    table.search(MatchQuery(" ".join(toks), "tokens"), query_type="fts")
-                    .select(["chunk_id", "_score"]).limit(n).to_list()
-                )
-                found += [(r["chunk_id"], float(r["_score"])) for r in res]
+        if "artifact" in kinds and self._has_artifacts and (
+            spec is None or self._artifact_allowed(spec)
+        ):
+            found += sqlite_store.bm25_artifacts(self.index.sqlite_path, toks, n)
         return sorted(found, key=lambda x: -x[1])[:n] if len(kinds) > 1 else found
 
     def _vector_list(
@@ -643,60 +439,34 @@ class Searcher:
         spec: _FilterSpec | None = None,
         deleted: set[str] | None = None,
     ) -> list[tuple[str, float]]:
-        """(chunk id, cosine similarity), best first, over the tables of `kinds`."""
-        if self.backend == "sqlite":
-            want_entry = "entry" in kinds and bool(self._entry_chunk_ids)
-            want_art = (
-                "artifact" in kinds
-                and self._has_artifacts
-                and (spec is None or self._artifact_allowed(spec))
-            )
-            if not (want_entry or want_art):
-                return []
-            q_vec = np.asarray(self.embedder.query(query), dtype=np.float32).reshape(-1)
-            q_norm_val = float(np.linalg.norm(q_vec))
-            q_norm = q_vec / q_norm_val if q_norm_val > 0.0 else q_vec
-            found: list[tuple[str, float]] = []
-            if want_entry:
-                found += self._sqlite_vector_top(
-                    self._entry_chunk_ids,
-                    self._entry_matrix,
-                    q_norm,
-                    n,
-                    spec=spec,
-                    deleted=deleted,
-                )
-            if want_art:
-                art_limit = max(n, ARTIFACT_VECTOR_POOL)
-                found += self._sqlite_vector_top(
-                    self._art_chunk_ids, self._art_matrix, q_norm, art_limit
-                )
-            return (
-                sorted(found, key=lambda x: -x[1])[:n]
-                if (want_entry and want_art)
-                else found
-            )
-
-        tables = self._tables(kinds)
-        if not tables:
+        """(chunk id, cosine similarity), best first, over SQLite float32 vectors."""
+        want_entry = "entry" in kinds and bool(self._entry_chunk_ids)
+        want_art = (
+            "artifact" in kinds
+            and self._has_artifacts
+            and (spec is None or self._artifact_allowed(spec))
+        )
+        if not (want_entry or want_art):
             return []
-        vec = self.embedder.query(query)
-        found = []
-        for table in tables:
-            if table is self.table:
-                builder = table.search(vec, vector_column_name="vector").metric("cosine")
-                res = self._run_entry_query(builder, "_distance", n, spec, deleted)
-                found += [(r["chunk_id"], 1.0 - float(r["_distance"])) for r in res]
-            else:
-                if spec is not None and not self._artifact_allowed(spec):
-                    continue
-                limit = max(n, ARTIFACT_VECTOR_POOL)
-                res = (
-                    table.search(vec, vector_column_name="vector").metric("cosine")
-                    .select(["chunk_id", "_distance"]).limit(limit).to_list()
-                )
-                found += [(r["chunk_id"], 1.0 - float(r["_distance"])) for r in res]
-        return sorted(found, key=lambda x: -x[1])[:n] if len(tables) > 1 else found
+        q_vec = np.asarray(self.embedder.query(query), dtype=np.float32).reshape(-1)
+        q_norm_val = float(np.linalg.norm(q_vec))
+        q_norm = q_vec / q_norm_val if q_norm_val > 0.0 else q_vec
+        found: list[tuple[str, float]] = []
+        if want_entry:
+            found += self._sqlite_vector_top(
+                self._entry_chunk_ids,
+                self._entry_matrix,
+                q_norm,
+                n,
+                spec=spec,
+                deleted=deleted,
+            )
+        if want_art:
+            art_limit = max(n, ARTIFACT_VECTOR_POOL)
+            found += self._sqlite_vector_top(
+                self._art_chunk_ids, self._art_matrix, q_norm, art_limit
+            )
+        return sorted(found, key=lambda x: -x[1])[:n] if (want_entry and want_art) else found
 
     def _collapse(self, chunk_ids: list[str]) -> tuple[list[str], dict[str, str]]:
         """Entry ranking from a chunk ranking, plus each entry's best chunk."""

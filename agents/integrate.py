@@ -181,7 +181,7 @@ def _find_related_interviews(
     top_k: int = 5,
 ) -> list[dict[str, Any]]:
     """Find existing interview entries related to this entry via semantic search."""
-    from agents.query import search
+    from kg.retrieval.service import search
 
     post = frontmatter.load(str(entry_path))
     title = post.metadata.get("title", "")
@@ -355,7 +355,7 @@ def _complete_relations(
     top_k: int = 5,
 ) -> list[dict[str, Any]]:
     """Find semantically similar entries and add to `related` field."""
-    from agents.query import search
+    from kg.retrieval.service import search
 
     post = frontmatter.load(str(entry_path))
     meta = dict(post.metadata)

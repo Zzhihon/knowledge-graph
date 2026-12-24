@@ -1,4 +1,4 @@
-"""`kg graph` and `kg backlinks` command handlers extracted from the legacy CLI."""
+"""`kg graph` and `kg backlinks` command handlers backed by SQLite `vault.db` `entry_links`."""
 
 from __future__ import annotations
 
@@ -12,9 +12,15 @@ from rich.table import Table
 from rich.tree import Tree
 
 from kg.infrastructure.config.loader import load_config
+from kg.retrieval.index import Index
+from kg.retrieval.sqlite_store import VaultGraph
 
 if TYPE_CHECKING:
     from rich.console import Console
+
+
+def _open_graph(vault_path: Path) -> VaultGraph:
+    return VaultGraph(Index(vault_path).sqlite_path, vault_path)
 
 
 def run_graph_command(
@@ -26,28 +32,18 @@ def run_graph_command(
     console: Console,
 ) -> None:
     """Execute the `kg graph` CLI behavior without Click wiring."""
-    from agents.graph_store import get_graph_store
-
     try:
         config = load_config()
     except FileNotFoundError as exc:
         console.print(f"[red]配置错误: {exc}[/]")
         sys.exit(1)
 
-    try:
-        graph_store = get_graph_store(config)
-        graph_store.connect()
-    except Exception as exc:
-        console.print(f"[red]无法连接图数据库: {exc}[/]")
-        console.print("[dim]提示: 请先运行 `kg sync` 构建图数据库。[/]")
-        sys.exit(1)
-
+    graph_store = _open_graph(config.vault_path)
     try:
         entry = graph_store.get_entry(entry_id)
         if entry is None:
             console.print(f"[red]未找到条目: {entry_id}[/]")
-            console.print("[dim]提示: 请先运行 `kg sync` 同步图数据库。[/]")
-            graph_store.close()
+            console.print("[dim]提示: 请先运行 `kg index update` 同步索引。[/]")
             sys.exit(1)
 
         if fmt in ("mermaid", "canvas"):
@@ -59,7 +55,7 @@ def run_graph_command(
                 mermaid_str = to_mermaid(graph_data)
                 if output:
                     Path(output).parent.mkdir(parents=True, exist_ok=True)
-                    Path(output).write_text(mermaid_str)
+                    Path(output).write_text(mermaid_str, encoding="utf-8")
                     console.print(f"[green]Mermaid 已写入: {output}[/]")
                 else:
                     console.print(mermaid_str)
@@ -70,23 +66,25 @@ def run_graph_command(
                 )
                 Path(out_path).parent.mkdir(parents=True, exist_ok=True)
                 Path(out_path).write_text(
-                    json.dumps(canvas_data, ensure_ascii=False, indent=2)
+                    json.dumps(canvas_data, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
                 )
                 console.print(f"[green]Canvas 已写入: {out_path}[/]")
             return
 
         title = entry.get("title", entry_id)
+        conf = entry.get("confidence")
+        conf_str = f"{float(conf):.0%}" if isinstance(conf, (int, float)) else "—"
         console.print(Panel(
             f"[bold]{title}[/]\n"
             f"类型: {entry.get('entry_type', '?')}  "
             f"深度: {entry.get('depth', '?')}  "
-            f"置信度: {entry.get('confidence', 0):.0%}",
+            f"置信度: {conf_str}",
             title=f"条目: {entry_id}",
             border_style="blue",
         ))
 
         relations = graph_store.get_relations(entry_id, direction="both")
-
         if relations:
             tree = Tree(f"[bold cyan]{entry_id}[/] 关系网络")
             outbound = [relation for relation in relations if relation["direction"] == "out"]
@@ -123,15 +121,10 @@ def run_graph_command(
                 nb_table.add_column("类型", style="magenta", width=12)
 
                 for node in nodes[:20]:
-                    node_id = node.get("id", "")
-                    if isinstance(node_id, dict):
-                        node_id = str(node_id)
-                    if str(node_id).startswith("entry:"):
-                        node_id = str(node_id)[6:].strip("`").strip("⟨").strip("⟩")
                     nb_table.add_row(
-                        str(node_id),
-                        node.get("title", ""),
-                        node.get("entry_type", ""),
+                        str(node.get("id", "")),
+                        str(node.get("title", "")),
+                        str(node.get("entry_type", "")),
                     )
 
                 console.print(nb_table)

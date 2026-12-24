@@ -1,24 +1,22 @@
-"""Tests for the production SQLite WAL + FTS5 + float32 vault retrieval backend and migration."""
+"""Tests for the single-engine SQLite WAL + FTS5 + float32 + entry_links vault backend."""
 
 from __future__ import annotations
 
 import builtins
-import json
 import sys
 from typing import TYPE_CHECKING
 
-from click.testing import CliRunner
+import pytest
 
-from kg.interfaces.cli.commands.index import index_group
 from kg.plane.store import Resource, connect, db_path, upsert_resources
+from kg.retrieval import sqlite_store
+from kg.retrieval.errors import RetrievalError
 from kg.retrieval.index import Index
 from kg.retrieval.search import Searcher
 from tests.test_retrieval_index import FakeEmbedder, _entry
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    import pytest
 
 
 def _make_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -29,7 +27,8 @@ def _make_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "01-Principles/cache.md",
         "ke-cache",
         "缓存击穿与互斥重建",
-        "# 缓存击穿\n\n热点键过期瞬间并发请求击穿数据库，使用 singleflight 互斥锁重建缓存。",
+        "# 缓存击穿\n\n热点键过期瞬间并发请求击穿数据库，使用 singleflight 互斥锁重建缓存。\n"
+        "参考 [[ke-oom]]。",
         tags=["redis", "缓存击穿"],
     )
     _entry(
@@ -51,28 +50,31 @@ def _make_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-def test_default_backend_is_sqlite_and_never_imports_lancedb(
+def test_default_backend_is_sqlite_and_never_imports_legacy_backends(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     vault = _make_vault(tmp_path, monkeypatch)
+
+    real_import = builtins.__import__
+    forbidden = ("lancedb", "bm25s", "weaviate", "surrealdb")
+
+    def _forbid_legacy(name: str, *args, **kwargs):
+        if any(name == pkg or name.startswith(f"{pkg}.") for pkg in forbidden):
+            raise AssertionError(f"SQLite retrieval path must never import {name}")
+        return real_import(name, *args, **kwargs)
+
+    for pkg in forbidden:
+        monkeypatch.delitem(sys.modules, pkg, raising=False)
+    monkeypatch.setattr(builtins, "__import__", _forbid_legacy)
+
     index = Index(vault)
     report = index.rebuild(FakeEmbedder())
     assert report.entries == 3
+    assert report.links >= 1
     assert index.sqlite_path.exists()
     assert not (index.root / "lancedb").exists()
     assert index.manifest()["backend"] == "sqlite"
     assert index.status()["backend"] == "sqlite"
-
-    # Block any import of `lancedb` and prove Searcher works 100% natively on SQLite.
-    real_import = builtins.__import__
-
-    def _forbid_lancedb(name: str, *args, **kwargs):
-        if name == "lancedb" or name.startswith("lancedb."):
-            raise AssertionError("SQLite retrieval path must never import lancedb")
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.delitem(sys.modules, "lancedb", raising=False)
-    monkeypatch.setattr(builtins, "__import__", _forbid_lancedb)
 
     searcher = Searcher(vault, mode="hybrid", embedder=FakeEmbedder())
     assert searcher.backend == "sqlite"
@@ -80,8 +82,11 @@ def test_default_backend_is_sqlite_and_never_imports_lancedb(
     assert res.hits[0].entry_id == "ke-cache"
     assert set(res.hits[0].ranks) == {"bm25", "vector"}
 
+    links = sqlite_store.list_entry_links(index.sqlite_path, src="ke-cache")
+    assert {"src": "ke-cache", "dst": "ke-oom", "kind": "wikilink"} in links
 
-def test_migrate_to_sqlite_preserves_chunks_artifacts_and_recall_without_reembedding(
+
+def test_sqlite_indexes_artifacts_and_rejects_unknown_backend(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     vault = _make_vault(tmp_path, monkeypatch)
@@ -111,68 +116,13 @@ def test_migrate_to_sqlite_preserves_chunks_artifacts_and_recall_without_reembed
     )
     conn.close()
 
-    # Build legacy LanceDB index first.
+    with pytest.raises(RetrievalError):
+        Index(vault, backend="lancedb")
+
     index = Index(vault)
-    index.rebuild(FakeEmbedder(), backend="lancedb")
-    assert (index.root / "lancedb").exists()
-    assert not index.sqlite_path.exists()
-    assert index.manifest()["backend"] == "lancedb"
-
-    before_entry = Searcher(vault, mode="hybrid", embedder=FakeEmbedder()).search(
-        "网关 OOMKill 背压", top_k=3
-    )
-    before_art = Searcher(
+    report = index.rebuild(FakeEmbedder())
+    assert report.artifacts == 1
+    art_res = Searcher(
         vault, mode="hybrid", embedder=FakeEmbedder(), kinds=("artifact",)
     ).search("双写 回滚", top_k=3)
-    assert before_entry.hits[0].entry_id == "ke-oom"
-    assert before_art.hits[0].entry_id == "artifact:local:plan"
-
-    # Zero-reembed migration to SQLite (no Embedder invoked!).
-    mig = index.migrate_to_sqlite(prune_lancedb=False)
-    assert mig.backend_from == "lancedb"
-    assert mig.backend_to == "sqlite"
-    assert mig.chunks == 3
-    assert mig.artifacts == 1
-    assert mig.vector_dim == 64
-    assert mig.sqlite_bytes > 0
-    assert mig.pruned_lancedb is False
-    assert (index.root / "lancedb").exists()
-    assert index.sqlite_path.exists()
-    assert index.manifest()["backend"] == "sqlite"
-    assert index.status()["backend"] == "sqlite"
-
-    # Post-migration Searcher uses SQLite and matches recall parity on entries + artifacts.
-    after_searcher = Searcher(vault, mode="hybrid", embedder=FakeEmbedder())
-    assert after_searcher.backend == "sqlite"
-    after_entry = after_searcher.search("网关 OOMKill 背压", top_k=3)
-    after_art = Searcher(
-        vault, mode="hybrid", embedder=FakeEmbedder(), kinds=("artifact",)
-    ).search("双写 回滚", top_k=3)
-    assert after_entry.hits[0].entry_id == "ke-oom"
-    assert after_art.hits[0].entry_id == "artifact:local:plan"
-
-    # Idempotent second call with prune_lancedb=True cleans up lancedb/.
-    mig2 = index.migrate_to_sqlite(prune_lancedb=True)
-    assert mig2.backend_from == "sqlite"
-    assert mig2.pruned_lancedb is True
-    assert not (index.root / "lancedb").exists()
-
-
-def test_cli_migrate_sqlite_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    vault = _make_vault(tmp_path, monkeypatch)
-    Index(vault).rebuild(FakeEmbedder(), backend="lancedb")
-
-    from types import SimpleNamespace
-
-    monkeypatch.setattr(
-        "kg.infrastructure.config.loader.load_config",
-        lambda: SimpleNamespace(vault_path=vault),
-    )
-    runner = CliRunner()
-    res = runner.invoke(index_group, ["migrate-sqlite", "--json"])
-    assert res.exit_code == 0, res.output
-    payload = json.loads(res.output)
-    assert payload["ok"] is True
-    assert payload["backend_from"] == "lancedb"
-    assert payload["backend_to"] == "sqlite"
-    assert payload["chunks"] == 3
+    assert art_res.hits[0].entry_id == "artifact:local:plan"

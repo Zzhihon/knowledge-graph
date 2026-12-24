@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 import frontmatter
 
-from agents.utils import VAULT_ENTRY_DIRS
+from kg.vault.store import VAULT_ENTRY_DIRS, extract_entry_links
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -53,6 +53,7 @@ class Entry:
     supersedes: str = ""
     source_date: str = ""
     board_dir: str = ""
+    links: list[tuple[str, str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -179,6 +180,7 @@ def load(vault: Path, rel: str) -> Entry | None:
         supersedes=_parse_supersedes(meta.get("supersedes")),
         source_date=_parse_source_date(meta),
         board_dir=rel.split("/", 1)[0],
+        links=extract_entry_links(entry_id, meta, post.content),
     )
 
 

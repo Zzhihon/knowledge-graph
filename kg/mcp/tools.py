@@ -220,31 +220,9 @@ def _search_artifacts(plane: Plane, query: str, limit: int, rerank: bool,
 
 
 def _find_entry_file(vault: Path, ref: str) -> Path | None:
-    import frontmatter
+    from kg.vault.store import find_entry_file
 
-    from agents.utils import VAULT_ENTRY_DIRS
-
-    ref = ref.strip()
-    if ref.endswith(".md") and "/" in ref:
-        file = (vault / ref).resolve()
-        root = vault.resolve()
-        top = file.relative_to(root).parts[0] if root in file.parents else ""
-        return file if top in VAULT_ENTRY_DIRS and file.is_file() else None
-    if not ref or "/" in ref or ref.startswith("."):
-        return None
-    for name in VAULT_ENTRY_DIRS:
-        direct = vault / name / f"{ref}.md"
-        if direct.is_file():
-            return direct
-    for name in VAULT_ENTRY_DIRS:  # file named differently from its id: read frontmatter
-        folder = vault / name
-        for file in folder.rglob("*.md") if folder.is_dir() else ():
-            try:
-                if str(frontmatter.load(str(file)).metadata.get("id") or "") == ref:
-                    return file
-            except Exception:  # noqa: BLE001, S112 - a broken file is just not this entry
-                continue
-    return None
+    return find_entry_file(vault, ref)
 
 
 def get_entry(plane: Plane, id: str) -> dict[str, Any]:  # noqa: A002 - the tool's parameter

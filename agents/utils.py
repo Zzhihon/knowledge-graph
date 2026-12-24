@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import frontmatter
+from kg.vault.store import load_entries as _load_vault_entries
 
 # Mapping from entry type key to vault directory name
 _TYPE_DIR_MAP: dict[str, str] = {
@@ -133,30 +133,10 @@ def load_entries(
         List of dicts, each containing 'metadata' (frontmatter dict),
         'content' (body text), and 'path' (file Path).
     """
-    entries: list[dict[str, Any]] = []
-    for dir_name in VAULT_ENTRY_DIRS:
-        dir_path = base_path / dir_name
-        if not dir_path.is_dir():
-            continue
-        for md_file in sorted(dir_path.rglob("*.md")):
-            try:
-                post = frontmatter.load(str(md_file))
-            except Exception:
-                # Skip files that cannot be parsed
-                continue
-
-            entry: dict[str, Any] = {
-                "metadata": dict(post.metadata),
-                "content": post.content,
-                "path": md_file,
-            }
-
-            if filters and not _matches_filters(entry["metadata"], filters):
-                continue
-
-            entries.append(entry)
-
-    return entries
+    raw_entries = _load_vault_entries(base_path)
+    if not filters:
+        return raw_entries
+    return [entry for entry in raw_entries if _matches_filters(entry["metadata"], filters)]
 
 
 def _matches_filters(metadata: dict[str, Any], filters: dict[str, Any]) -> bool:

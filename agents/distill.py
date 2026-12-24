@@ -134,7 +134,8 @@ def discover_candidates(
 
     Returns groups sorted by avg_similarity descending.
     """
-    from agents.vector_store import get_vector_store
+    from kg.retrieval.index import Index
+    from kg.retrieval.sqlite_store import search_similar_entries
 
     if config is None:
         config = load_config()
@@ -148,20 +149,19 @@ def discover_candidates(
 
     uf = _UnionFind()
     pair_scores: dict[tuple[str, str], float] = {}
+    db_path = Index(config.vault_path).sqlite_path
 
-    with get_vector_store(config) as store:
-        store.ensure_collection()
-        for eid in id_to_meta:
-            similar = store.search_similar_to(eid, top_k=10)
-            for hit in similar:
-                hid = hit["entry_id"]
-                score = hit["score"]
-                if score < threshold or hid not in id_to_meta:
-                    continue
-                pair = tuple(sorted([eid, hid]))
-                if pair not in pair_scores:
-                    pair_scores[pair] = score  # type: ignore[index]
-                uf.union(eid, hid)
+    for eid in id_to_meta:
+        similar = search_similar_entries(db_path, eid, top_k=10)
+        for hit in similar:
+            hid = hit["entry_id"]
+            score = hit["score"]
+            if score < threshold or hid not in id_to_meta:
+                continue
+            pair = (eid, hid) if eid < hid else (hid, eid)
+            if pair not in pair_scores:
+                pair_scores[pair] = score
+            uf.union(eid, hid)
 
     # Build groups
     raw_groups = uf.groups()
@@ -199,13 +199,10 @@ def execute_distill(
 ) -> DistillResult:
     """Distill multiple entries into a single canonical entry.
 
-    Steps: load entries → Claude synthesis → write new file →
-    delete old files + Weaviate points + SurrealDB nodes/edges →
-    upsert new entry into Weaviate + SurrealDB.
+    Steps: load entries -> Claude synthesis -> write new file ->
+    delete old files -> incremental sync SQLite `vault.db` (chunks + `entry_links`).
     """
-    from agents.embeddings import embed_texts
-    from agents.graph_store import get_graph_store
-    from agents.vector_store import get_vector_store
+    from agents.sync_engine import incremental_sync
 
     if config is None:
         config = load_config()
@@ -270,49 +267,11 @@ def execute_distill(
             deleted += 1
             console.print(f"  [red]已删除:[/] {old_path}")
 
-    # Update Weaviate: delete old, insert new
-    with get_vector_store(config) as store:
-        store.ensure_collection()
-        store.delete_points(entry_ids)
-        # Embed and upsert the new entry
-        embed_text = f"{new_title} {distilled.get('question', '')} {' '.join(distilled.get('key_insights', []))}"
-        vectors = embed_texts([embed_text])
-        new_meta = {
-            "id": new_id,
-            "title": new_title,
-            "domain": distilled.get("domain", ""),
-            "tags": distilled.get("tags", []),
-            "type": entry_type,
-            "depth": distilled.get("depth", "intermediate"),
-            "status": "active",
-            "confidence": 0.8,
-            "file_path": str(target_file),
-        }
-        store.upsert_entries(
-            [{"metadata": new_meta, "content": markdown}],
-            vectors,
-        )
-
-    # Update SurrealDB: delete old nodes/edges, insert new
-    with get_graph_store(config) as gs:
-        for eid in entry_ids:
-            gs.delete_entry_edges(eid)
-            gs.delete_entry(eid)
-        gs.upsert_entry(new_id, {
-            "title": new_title,
-            "domain": distilled.get("domain", ""),
-            "tags": distilled.get("tags", []),
-            "type": entry_type,
-            "depth": distilled.get("depth", "intermediate"),
-            "status": "active",
-            "confidence": 0.8,
-            "file_path": str(target_file),
-            "created": datetime.now(tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "updated": datetime.now(tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        })
-        # Add supersedes edges
-        for eid in entry_ids:
-            gs.add_relation(new_id, eid, "supersedes", {"source": "distill"})
+    # Sync canonical SQLite `vault.db` (chunks + FTS5 + `entry_links`).
+    try:
+        incremental_sync(config)
+    except Exception:
+        logger.warning("蒸馏后同步 vault.db 失败（文件已落盘）", exc_info=True)
 
     return DistillResult(
         new_entry_id=new_id,

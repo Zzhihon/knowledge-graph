@@ -5,16 +5,13 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
-import lancedb
 import pytest
 import yaml
-from lancedb.index import FTS
 
 from kg.retrieval import corpus
 from kg.retrieval.errors import RetrievalError
 from kg.retrieval.index import SCHEMA_VERSION, Index
 from kg.retrieval.search import POOL, Searcher
-from kg.retrieval.text import tokenize
 from tests.test_retrieval_index import FakeEmbedder
 
 if TYPE_CHECKING:
@@ -215,111 +212,10 @@ def test_index_rebuild_writes_v2_schema_and_update_refuses_v1_manifest(
     assert err.value.hint == "运行 kg index rebuild"
 
 
-def test_searcher_gracefully_reads_legacy_v1_table(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.delenv("KG_INDEX_DIR", raising=False)
-    p1 = _write_md(
-        tmp_path, "03-Debug/v1-debug.md", {"id": "ke-v1d", "title": "排障"}, "熔断降级"
-    )
-    p2 = _write_md(
-        tmp_path, "01-Principles/v1-pr.md", {"id": "ke-v1p", "title": "原理"}, "熔断降级"
-    )
-    emb = FakeEmbedder()
-    idx = Index(tmp_path)
-    idx.root.mkdir(parents=True, exist_ok=True)
-    db = lancedb.connect(str(idx.root / "lancedb"))
-    vecs = emb.documents(["排障\n\n熔断降级", "原理\n\n熔断降级"])
-    v1_rows = [
-        {
-            "chunk_id": "ke-v1d#0",
-            "entry_id": "ke-v1d",
-            "path": "03-Debug/v1-debug.md",
-            "title": "排障",
-            "heading": "",
-            "type": "debug",
-            "domain": ["demo"],
-            "body": "熔断降级",
-            "text": "排障\n\n熔断降级",
-            "tokens": " ".join(tokenize("排障 熔断降级")),
-            "vector": vecs[0].astype("float32"),
-        },
-        {
-            "chunk_id": "ke-v1p#0",
-            "entry_id": "ke-v1p",
-            "path": "01-Principles/v1-pr.md",
-            "title": "原理",
-            "heading": "",
-            "type": "principle",
-            "domain": ["demo"],
-            "body": "熔断降级",
-            "text": "原理\n\n熔断降级",
-            "tokens": " ".join(tokenize("原理 熔断降级")),
-            "vector": vecs[1].astype("float32"),
-        },
-    ]
-    table = db.create_table("chunks", data=v1_rows, mode="overwrite")
-    table.create_index(
-        "tokens",
-        replace=True,
-        config=FTS(
-            base_tokenizer="whitespace",
-            lower_case=False,
-            stem=False,
-            remove_stop_words=False,
-            ascii_folding=False,
-            max_token_length=None,
-        ),
-    )
-    st1, st2 = p1.stat(), p2.stat()
-    idx.manifest_path.write_text(
-        json.dumps({
-            "schema": 1,
-            "model": emb.name,
-            "dim": 64,
-            "granularity": "entry",
-            "terms": [],
-            "files": {
-                "03-Debug/v1-debug.md": {
-                    "mtime_ns": st1.st_mtime_ns,
-                    "size": st1.st_size,
-                    "sha": "x",
-                    "entry_id": "ke-v1d",
-                },
-                "01-Principles/v1-pr.md": {
-                    "mtime_ns": st2.st_mtime_ns,
-                    "size": st2.st_size,
-                    "sha": "y",
-                    "entry_id": "ke-v1p",
-                },
-            },
-            "artifacts": {},
-        }),
-        encoding="utf-8",
-    )
-
-    searcher = Searcher(tmp_path, mode="hybrid", embedder=emb)
-    hits = searcher.search("熔断降级", top_k=5).hits
-    assert {h.entry_id for h in hits} == {"ke-v1d", "ke-v1p"}
-    for h in hits:
-        assert h.status == ""
-        assert h.confidence is None
-        assert h.scope == "personal"
-        assert h.source_date == ""
-
-    # Filtering by dirs still works on v1 tables without board_dir column.
-    only_debug = searcher.search("熔断降级", top_k=5, filters={"dirs": ("03-Debug",)}).hits
-    assert [h.entry_id for h in only_debug] == ["ke-v1d"]
-
-    # Filtering by v2-only constraints that no v1 row can satisfy returns empty cleanly.
-    assert searcher.search("熔断降级", top_k=5, filters={"scope": "team"}).hits == []
-    assert searcher.search("熔断降级", top_k=5, filters={"min_confidence": 0.5}).hits == []
-
-
 # ── pre-filtering BEFORE Top-K (POOL=50) proof tests ─────────────────────────────────────────
 
 
-@pytest.mark.parametrize("bm25_backend", ["lance", "bm25s"])
+@pytest.mark.parametrize("bm25_backend", ["sqlite"])
 @pytest.mark.parametrize("mode", ["bm25", "vector", "hybrid"])
 def test_prefilter_recalls_valid_entries_past_pool_limit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bm25_backend: str, mode: str
@@ -327,7 +223,7 @@ def test_prefilter_recalls_valid_entries_past_pool_limit(
     """60 high-scoring noise entries (superseded / wrong board / wrong scope) + 2 valid entries.
 
     Exceeds POOL=50 so post-filtering would yield 0 hits; true pre-filtering MUST recall both
-    valid entries in Top-2 across both lance and bm25s backends and all search modes.
+    valid entries in Top-2 across SQLite FTS5 + vector search modes.
     """
     monkeypatch.delenv("KG_INDEX_DIR", raising=False)
     query = "网关熔断限流"
@@ -455,7 +351,7 @@ def test_prefilter_recalls_valid_entries_past_pool_limit(
     assert empty_hit.source_date == "2026-03-20"
 
 
-@pytest.mark.parametrize("bm25_backend", ["lance", "bm25s"])
+@pytest.mark.parametrize("bm25_backend", ["sqlite"])
 def test_inactive_statuses_excluded_by_default_and_controllable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bm25_backend: str
 ) -> None:
@@ -512,7 +408,7 @@ def test_inactive_statuses_excluded_by_default_and_controllable(
     assert multi_status == {"ke-out", "ke-draft"}
 
 
-@pytest.mark.parametrize("bm25_backend", ["lance", "bm25s"])
+@pytest.mark.parametrize("bm25_backend", ["sqlite"])
 def test_domain_and_min_confidence_prefilter_past_pool(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bm25_backend: str
 ) -> None:

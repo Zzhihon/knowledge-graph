@@ -60,65 +60,48 @@ def prefilter_documents(
         return documents, []
 
     # Late imports to avoid circular deps and heavy init on CLI load
-    from agents.vector_store import get_vector_store
-    from agents.embeddings import embed_texts
+    from kg.retrieval.index import Index
+    from kg.retrieval.models import Embedder
+    from kg.retrieval.sqlite_store import count_rows, search_by_vector
 
-    # Check if vector store has any entries
-    try:
-        store = get_vector_store(config)
-    except Exception as exc:
-        logger.warning("Failed to open vector store, skipping prefilter: %s", exc)
+    db_path = Index(config.vault_path).sqlite_path
+    if not db_path.exists() or count_rows(db_path, "chunks") == 0:
+        logger.info("SQLite vault.db empty, skipping prefilter")
         return documents, []
 
-    try:
-        stats = store.get_stats()
-        if not stats.get("exists") or stats.get("points_count", 0) == 0:
-            logger.info("Vector store empty, skipping prefilter")
-            store.close()
-            return documents, []
-    except Exception as exc:
-        logger.warning("Failed to get vector store stats: %s", exc)
-        store.close()
-        return documents, []
-
-    # Batch embed all documents
+    # Batch embed all documents using the canonical retrieval embedder
     query_texts = [_build_query_text(doc) for doc in documents]
     try:
-        embeddings = embed_texts(query_texts)
+        embeddings = Embedder().documents(query_texts)
     except Exception as exc:
         logger.warning("Embedding failed, skipping prefilter: %s", exc)
-        store.close()
         return documents, []
 
     # Search for top-1 similar entry per document
     passed: list[SourceDocument] = []
     skipped: list[PrefilterResult] = []
 
-    try:
-        for doc, embedding in zip(documents, embeddings):
-            results = store.search(query_embedding=embedding, top_k=1)
+    for doc, embedding in zip(documents, embeddings, strict=False):
+        results = search_by_vector(db_path, embedding, top_k=1)
 
-            if not results:
-                # No matches at all — new content
-                passed.append(doc)
-                continue
+        if not results:
+            passed.append(doc)
+            continue
 
-            top = results[0]
-            similarity = top.get("score", 0.0)
+        top = results[0]
+        similarity = float(top.get("score", 0.0))
 
-            if similarity > skip_threshold:
-                skipped.append(
-                    PrefilterResult(
-                        document=doc,
-                        similarity=similarity,
-                        matched_title=top.get("title", ""),
-                        matched_entry_id=top.get("entry_id", ""),
-                    )
+        if similarity > skip_threshold:
+            skipped.append(
+                PrefilterResult(
+                    document=doc,
+                    similarity=similarity,
+                    matched_title=str(top.get("title", "")),
+                    matched_entry_id=str(top.get("entry_id", "")),
                 )
-            else:
-                passed.append(doc)
-    finally:
-        store.close()
+            )
+        else:
+            passed.append(doc)
 
     logger.info(
         "Prefilter: %d passed, %d skipped (threshold=%.2f)",

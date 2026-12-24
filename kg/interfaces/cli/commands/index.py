@@ -195,7 +195,7 @@ def run_index_status_command(*, as_json: bool, console: Console) -> None:
 
 @click.group(name="index")
 def index_group() -> None:
-    """本地检索索引（SQLite FTS5 + 精确向量，兼容 LanceDB）：增量更新、重建、迁移与状态。"""
+    """本地检索索引（SQLite WAL + FTS5 + float32 向量 + entry_links）：增量更新、重建与状态。"""
 
 
 _model_opt = click.option("--model", default=None,
@@ -228,58 +228,18 @@ def index_update(model: str | None, download: bool, as_json: bool, autoloop: boo
 @click.option("--granularity", type=click.Choice(["entry", "section"]), default="entry",
               show_default=True,
               help="整篇一块（评测集 v1 上最好），或按标题切小节")
-@click.option("--backend", type=click.Choice(["sqlite", "lancedb"]), default=None,
-              help="索引存储后端（默认 sqlite，或读取 KG_INDEX_BACKEND）")
 @_model_opt
 @_download_opt
 @_json_opt
 @_autoloop_opt
-def index_rebuild(granularity: str, backend: str | None, model: str | None, download: bool,
+def index_rebuild(granularity: str, model: str | None, download: bool,
                   as_json: bool, autoloop: bool) -> None:
     """清空并重建整个索引。"""
     from rich.console import Console
 
-    run_index_command(action="rebuild", granularity=granularity, backend=backend, model=model,
+    run_index_command(action="rebuild", granularity=granularity, backend="sqlite", model=model,
                       download=download, as_json=as_json,
                       console=Console(stderr=as_json or autoloop), autoloop=autoloop)
-
-
-@index_group.command(name="migrate-sqlite")
-@click.option("--prune-lancedb", is_flag=True,
-              help="迁移并校验通过后删除旧的 .kg/index/lancedb/ 目录")
-@_json_opt
-def index_migrate_sqlite(prune_lancedb: bool, as_json: bool) -> None:
-    """零重算向量将现有 LanceDB 索引平滑迁至 SQLite（vault.db）。"""
-    from rich.console import Console
-
-    from kg.infrastructure.config.loader import load_config
-    from kg.retrieval.errors import RetrievalError
-    from kg.retrieval.index import Index
-
-    console = Console(stderr=as_json)
-    index = Index(load_config().vault_path)
-    try:
-        report = index.migrate_to_sqlite(prune_lancedb=prune_lancedb)
-    except Exception as exc:
-        if as_json:
-            err = (exc.to_dict() if isinstance(exc, RetrievalError)
-                   else {"code": "migrate_failed", "message": f"{type(exc).__name__}: {exc}"})
-            print(json.dumps({"ok": False, "error": err}, ensure_ascii=False))
-        else:
-            console.print(f"[red]迁移失败：{exc}[/]")
-        sys.exit(_exit_code(exc))
-    if as_json:
-        print(json.dumps({"ok": True, **asdict(report)}, ensure_ascii=False))
-        return
-    old_mb = round(report.lancedb_bytes / (1024 * 1024), 2)
-    new_mb = round(report.sqlite_bytes / (1024 * 1024), 2)
-    console.print(
-        f"[green]索引已迁移至 SQLite[/]：{report.backend_from} → {report.backend_to}，"
-        f"保留 {report.chunks} 个条目块 / {report.artifacts} 个工件块（dim={report.vector_dim}），"
-        f"磁盘 {old_mb} MiB → {new_mb} MiB，用时 {report.seconds}s"
-    )
-    if report.pruned_lancedb:
-        console.print("[dim]已清理旧 lancedb/ 目录[/]")
 
 
 @index_group.command(name="status")

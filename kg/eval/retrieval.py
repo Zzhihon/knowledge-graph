@@ -215,46 +215,33 @@ def score(name: str, retriever: Retriever, cases: list[Case], k: int = 10) -> Sc
 
 
 def current_retriever() -> Retriever:
-    """The live `kg ask` path: domain detection, query expansion, Weaviate hybrid search."""
-    from agents.query import search
+    """The live `kg ask` path: canonical SQLite hybrid retrieval."""
+    from kg.retrieval.service import search
 
     return lambda q, k: [r["id"] for r in search(q, top_k=k)]
 
 
 def bm25_retriever() -> tuple[Retriever, Callable[[], None]]:
-    """Weaviate's BM25 alone: no embedding call, so it works when the embedding service does not."""
-    from agents.config import load_config
-    from agents.vector_store import get_vector_store
-
-    store = get_vector_store(load_config())
-    collection = store._get_collection()
-
-    def run(q: str, k: int) -> list[str]:
-        return [
-            str(o.properties.get("entry_id", ""))
-            for o in collection.query.bm25(query=q, limit=k).objects
-        ]
-
-    return run, store.close
+    """SQLite FTS5 BM25 alone: no embedding call."""
+    return local_retriever("jieba-bm25")
 
 
 def local_retriever(name: str) -> tuple[Retriever, Callable[[], None]]:
-    """The LanceDB index under `.kg/index/` (or $KG_INDEX_DIR): see `kg.retrieval`.
+    """Canonical SQLite WAL + FTS5 + float32 BLOB index under `.kg/index/vault.db`.
 
-    Names: jieba-bm25 (LanceDB full-text on jieba tokens), jieba-bm25s (bm25s on the same
-    tokens), vector, hybrid (BM25 + vector, RRF), hybrid-rerank (hybrid + local cross-encoder).
-    Index or embedding failures raise, so they are counted as errors, not as misses.
+    Names: jieba-bm25 (SQLite FTS5 on jieba tokens), vector, hybrid (BM25 + vector, RRF),
+    hybrid-rerank (hybrid + cross-encoder).
     """
     from kg.infrastructure.config.loader import load_config
     from kg.retrieval.search import Searcher
 
-    mode = {"jieba-bm25": "bm25", "jieba-bm25s": "bm25", "vector": "vector"}.get(name, "hybrid")
+    mode = {"jieba-bm25": "bm25", "vector": "vector"}.get(name, "hybrid")
     searcher = Searcher(
         load_config().vault_path,
         mode=mode,
         rerank=name.endswith("-rerank"),
-        bm25="bm25s" if name == "jieba-bm25s" else "lance",
     )
+
     def run(q: str, k: int) -> list[str]:
         return [h.entry_id for h in searcher.search(q, top_k=k).hits]
 
@@ -262,5 +249,5 @@ def local_retriever(name: str) -> tuple[Retriever, Callable[[], None]]:
     return run, lambda: None
 
 
-LOCAL_RETRIEVERS = ("jieba-bm25", "jieba-bm25s", "vector", "hybrid", "hybrid-rerank")
+LOCAL_RETRIEVERS = ("jieba-bm25", "vector", "hybrid", "hybrid-rerank")
 RETRIEVERS = ("current", "bm25", *LOCAL_RETRIEVERS)

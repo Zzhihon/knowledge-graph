@@ -49,20 +49,19 @@ def test_init_handler_creates_missing_directories(tmp_path) -> None:
         run_init_command(console=console)
 
     assert (tmp_path / "00-Index").is_dir()
-    assert (tmp_path / "indexes" / "weaviate").is_dir()
+    assert (tmp_path / ".kg" / "index").is_dir()
+    assert (tmp_path / ".kg" / "plane").is_dir()
+    assert (tmp_path / ".kg" / "memory").is_dir()
     assert "初始化完成" in console.export_text()
 
 
-def test_diff_handler_stats_mode_renders_stats_panel() -> None:
+def test_diff_handler_stats_mode_renders_stats_panel(tmp_path) -> None:
     from rich.console import Console
 
     from kg.interfaces.cli.commands.diff import run_diff_command
 
     console = Console(record=True)
-    graph_store = MagicMock()
-    graph_store.connect.return_value = None
-    diff_store = MagicMock()
-    diff_store.get_stats.return_value = {
+    stats = {
         "total_changes": 2,
         "last_modified": "2026-04-01",
         "total_additions": 10,
@@ -72,15 +71,11 @@ def test_diff_handler_stats_mode_renders_stats_panel() -> None:
     with (
         patch(
             "kg.interfaces.cli.commands.diff.load_config",
-            return_value=SimpleNamespace(),
+            return_value=SimpleNamespace(vault_path=tmp_path),
         ),
         patch(
-            "agents.graph_store.get_graph_store",
-            return_value=graph_store,
-        ),
-        patch(
-            "agents.diff_store.DiffStore",
-            return_value=diff_store,
+            "kg.interfaces.cli.commands.diff.git_entry_stats",
+            return_value=stats,
         ),
     ):
         run_diff_command(
@@ -90,5 +85,4 @@ def test_diff_handler_stats_mode_renders_stats_panel() -> None:
             console=console,
         )
 
-    graph_store.close.assert_called_once()
     assert "条目演化统计: ke-test" in console.export_text()

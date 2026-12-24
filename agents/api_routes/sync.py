@@ -16,7 +16,7 @@ class SyncRequest(BaseModel):
 
 @router.post("/sync")
 def post_sync(req: SyncRequest) -> dict[str, Any]:
-    """Sync vault to Weaviate + SurrealDB indexes."""
+    """Sync vault to canonical SQLite `vault.db` index."""
     from kg.application.services.sync_service import full_sync, incremental_sync
 
     try:

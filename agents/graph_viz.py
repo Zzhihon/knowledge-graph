@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from agents.graph_store import GraphStore
+    from kg.retrieval.sqlite_store import VaultGraph
 
 # ── Domain → Canvas color mapping ────────────────────────────────────
 # Canvas preset colors: "1" red, "2" orange, "3" yellow,
@@ -52,7 +52,7 @@ _MERMAID_ID_RE = re.compile(r"[^a-zA-Z0-9_]")
 # ── Graph data builder ───────────────────────────────────────────────
 
 
-def build_graph_data(gs: GraphStore, entry_id: str, depth: int = 2) -> dict:
+def build_graph_data(gs: VaultGraph, entry_id: str, depth: int = 2) -> dict:
     """Build directed graph data with full (from, to) edges.
 
     Returns::
@@ -97,7 +97,7 @@ def build_graph_data(gs: GraphStore, entry_id: str, depth: int = 2) -> dict:
 
 
 def _collect_neighbors(
-    gs: GraphStore,
+    gs: VaultGraph,
     source_id: str,
     nodes: dict[str, dict],
     edge_set: set[tuple[str, str, str]],

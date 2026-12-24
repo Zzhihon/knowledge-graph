@@ -15,10 +15,8 @@ import anthropic
 import httpx
 
 from agents.config import ProjectConfig, load_config
-from agents.embeddings import embed_single
 from agents.json_utils import parse_json_robust, strip_code_fence
 from agents.utils import load_entries
-from agents.vector_store import get_vector_store
 
 logger = logging.getLogger(__name__)
 
@@ -108,83 +106,27 @@ def _find_cross_domain_pairs(
     config: ProjectConfig,
     min_similarity: float,
 ) -> list[tuple[dict[str, Any], dict[str, Any], float]]:
-    """Find cross-domain entry pairs above similarity threshold.
+    """Find cross-domain entry pairs above similarity threshold using SQLite `vault.db` vectors."""
+    from kg.retrieval.index import Index
+    from kg.retrieval.sqlite_store import search_cross_domain_entries
 
-    Returns list of (entry_a, entry_b, similarity) tuples,
-    deduplicated so (A,B) and (B,A) only appear once.
-    """
     entries = load_entries(config.vault_path)
     if not entries:
         return []
 
-    # Group entries by domain
-    by_domain: dict[str, list[dict[str, Any]]] = {}
-    for entry in entries:
-        meta = entry.get("metadata", {})
-        domains = meta.get("domain", [])
-        if isinstance(domains, str):
-            domains = [domains]
-        for d in domains:
-            if d:
-                by_domain.setdefault(d, []).append(entry)
-
-    if len(by_domain) < 2:
-        return []
-
-    seen_pairs: set[tuple[str, str]] = set()
+    by_id = {
+        str(e.get("metadata", {}).get("id", "")): e
+        for e in entries
+        if e.get("metadata", {}).get("id")
+    }
+    db_path = Index(config.vault_path).sqlite_path
+    pairs = search_cross_domain_entries(db_path, min_similarity=min_similarity, top_k_per_entry=3)
     results: list[tuple[dict[str, Any], dict[str, Any], float]] = []
-
-    with get_vector_store(config) as store:
-        for entry in entries:
-            meta = entry.get("metadata", {})
-            entry_id = meta.get("id", "")
-            if not entry_id:
-                continue
-
-            domains = meta.get("domain", [])
-            if isinstance(domains, str):
-                domains = [domains]
-            if not domains:
-                continue
-
-            # Build embeddable text
-            title = meta.get("title", "")
-            tags = meta.get("tags", [])
-            tags_str = ", ".join(str(t) for t in tags) if isinstance(tags, list) else str(tags)
-            query_text = f"{title}\n{tags_str}\n\n{entry.get('content', '')}"
-
-            embedding = embed_single(query_text)
-
-            # Search excluding own domains
-            hits = store.search_cross_domain(
-                query_embedding=embedding,
-                exclude_domains=domains,
-                top_k=3,
-            )
-
-            for hit in hits:
-                hit_id = hit.get("entry_id", "")
-                score = hit.get("score", 0.0)
-
-                if score < min_similarity:
-                    continue
-
-                # Deduplicate
-                pair_key = tuple(sorted([entry_id, hit_id]))
-                if pair_key in seen_pairs:
-                    continue
-                seen_pairs.add(pair_key)
-
-                # Find the matching entry object
-                hit_entry = None
-                for e in entries:
-                    if e.get("metadata", {}).get("id") == hit_id:
-                        hit_entry = e
-                        break
-
-                if hit_entry:
-                    results.append((entry, hit_entry, score))
-
+    for eid_a, eid_b, score in pairs:
+        entry_a = by_id.get(eid_a)
+        entry_b = by_id.get(eid_b)
+        if entry_a is not None and entry_b is not None:
+            results.append((entry_a, entry_b, score))
     return results
 
 
