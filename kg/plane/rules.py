@@ -90,6 +90,7 @@ def _ensure_loaded() -> None:
 
 
 def rules_for(kind: str) -> list[Rule]:
+    """Return rules registered for `kind` (triggers loaders registered via `register_loader`)."""
     _ensure_loaded()
     return [r for r in _RULES.values() if r.kind == kind]
 

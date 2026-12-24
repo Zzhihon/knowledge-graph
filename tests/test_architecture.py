@@ -162,9 +162,12 @@ def test_kg_core_is_leaf_layer() -> None:
     offenders: list[tuple[str, str]] = []
     for mod, file in _module_map(ROOT / "kg" / "core").items():
         for target in sorted(_ast_imported_modules(file)):
-            if target == "agents" or target.startswith("agents."):
-                offenders.append((mod, target))
-            elif (target == "kg" or target.startswith("kg.")) and not target.startswith("kg.core"):
+            is_agents = target == "agents" or target.startswith("agents.")
+            is_non_core_kg = (
+                (target == "kg" or target.startswith("kg."))
+                and not target.startswith("kg.core")
+            )
+            if is_agents or is_non_core_kg:
                 offenders.append((mod, target))
     assert offenders == [], f"kg.core must not depend on other internal packages: {offenders}"
 

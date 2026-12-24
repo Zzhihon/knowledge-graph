@@ -16,6 +16,11 @@ from rich.panel import Panel
 from rich.table import Table
 
 from agents.cli_plane_heal import register as register_plane_heal
+from kg.interfaces.cli.commands.index import index_group
+from kg.interfaces.cli.commands.mcp import mcp_group
+from kg.interfaces.cli.commands.memory import memory_group
+from kg.interfaces.cli.commands.models import models_group
+
 _EVAL_RETRIEVER_CHOICES = (
     "current",
     "bm25",
@@ -26,10 +31,6 @@ _EVAL_RETRIEVER_CHOICES = (
     "hybrid-rerank",
     "all",
 )
-from kg.interfaces.cli.commands.index import index_group
-from kg.interfaces.cli.commands.models import models_group
-from kg.interfaces.cli.commands.mcp import mcp_group
-from kg.interfaces.cli.commands.memory import memory_group
 
 console = Console()
 

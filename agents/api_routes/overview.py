@@ -26,23 +26,55 @@ from agents.api_routes.plane import plane_db_path
 from agents.autoloop import HubClient, HubError
 from agents.local_guard import require_local
 from kg.plane.queries import (
-    DAY,
-    DEFAULT_PERIOD,
-    INDEX_MAX_AGE,
-    MIN_PERIOD,
-    STALE_PERIODS,
-    WORDS,
-    _unix,
-    availability,
-    group_status,
-    health_pill,
-    index_pill,
-    index_pill_safe,
-    infer_period,
-    is_stale,
-    plane_health,
+    DAY as DAY,
+)
+from kg.plane.queries import (
+    DEFAULT_PERIOD as DEFAULT_PERIOD,
+)
+from kg.plane.queries import (
+    INDEX_MAX_AGE as INDEX_MAX_AGE,
+)
+from kg.plane.queries import (
+    MIN_PERIOD as MIN_PERIOD,
+)
+from kg.plane.queries import (
+    STALE_PERIODS as STALE_PERIODS,
+)
+from kg.plane.queries import (
+    WORDS as WORDS,
+)
+from kg.plane.queries import (
+    _unix as _unix,
+)
+from kg.plane.queries import (
+    availability as availability,
+)
+from kg.plane.queries import (
+    group_status as group_status,
+)
+from kg.plane.queries import (
+    health_pill as health_pill,
+)
+from kg.plane.queries import (
+    index_pill as index_pill,
+)
+from kg.plane.queries import (
+    index_pill_safe as index_pill_safe,
+)
+from kg.plane.queries import (
+    infer_period as infer_period,
+)
+from kg.plane.queries import (
+    is_stale as is_stale,
+)
+from kg.plane.queries import (
+    plane_health as plane_health,
+)
+from kg.plane.queries import (
     query_projects,
-    read_index,
+)
+from kg.plane.queries import (
+    read_index as read_index,
 )
 
 if TYPE_CHECKING:

@@ -91,7 +91,7 @@ def test_legitimate_loopback_typeahead_without_origin_succeeds() -> None:
     """Standalone local hooks like `kg-prompt-hints.py` call GET /api/typeahead on 127.0.0.1."""
     client = TestClient(app, base_url=LOCAL_ORIGIN)
     with patch("kg.retrieval.service.search_full") as mock_search:
-        mock_search.return_value = type("Res", (), {"hits": []})()
+        mock_search.return_value = type("Res", (), {"hits": [], "warnings": []})()
         resp = client.get("/api/typeahead", params={"q": "redis"})
     assert resp.status_code == 200
     assert resp.json()["results"] == []

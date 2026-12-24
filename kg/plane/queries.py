@@ -19,7 +19,7 @@ from kg.plane.store import connect_readonly, list_resources, list_signals
 
 if TYPE_CHECKING:
     import sqlite3
-    from collections.abc import Iterable, Iterator, Mapping
+    from collections.abc import Iterable, Iterator, Mapping, Sequence
     from pathlib import Path
 
 DAY = 86400
@@ -77,9 +77,9 @@ def _freshness(rows: list[dict[str, Any]], now: int) -> dict[str, Any]:
     }
 
 
-def query_projects(db: Path) -> dict[str, Any]:
+def query_projects(db: Path, *, now: int | None = None) -> dict[str, Any]:
     """Projects in progress, with what needs you on top (waiting sessions, stalled projects)."""
-    now = int(time.time())
+    now = int(time.time()) if now is None else int(now)
     with _open_ro(db) as conn:
         projects = [
             _session_row_item(r)
@@ -120,8 +120,10 @@ def query_sessions(
     project: str | None = None,
     state: str | None = None,
     limit: int = 200,
+    now: int | None = None,
 ) -> dict[str, Any]:
     """Sessions of the last 7 days, most recent first."""
+    now = int(time.time()) if now is None else int(now)
     with _open_ro(db) as conn:
         rows = [
             _session_row_item(r)
@@ -134,7 +136,7 @@ def query_sessions(
         and (state is None or s.get("state") == state)
     ]
     items.sort(key=lambda s: -(s.get("last_active") or 0))
-    return {"items": items[:limit], "count": len(items), **_freshness(rows, int(time.time()))}
+    return {"items": items[:limit], "count": len(items), **_freshness(rows, now)}
 
 
 # ── Health pills & plane health projection ──────────────────────────────────────────────────────
@@ -190,7 +192,7 @@ def is_stale(last: int | None, period: int, now: int) -> bool:
 def health_pill(
     pid: str,
     label: str,
-    resources: list[Mapping[str, Any]],
+    resources: Sequence[Mapping[str, Any]],
     signals: Mapping[str, list[Any]],
     now: int,
     *,

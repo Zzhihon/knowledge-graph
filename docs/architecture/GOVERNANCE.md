@@ -84,7 +84,7 @@ Layer 3 — 交付适配层 (薄适配层，彼此严格解耦，互不导入)
 ### ADR-005：控制面 `state.db` 启用稳态心跳合并、噪声 launchd 过滤与安全 `VACUUM`
 - **背景**：线上 `.kg/plane/state.db` 因每 2 分钟为 ~120 个 launchd 服务重复写入相同 `up` JSON 行（含 OneDrive/SyncReporter/arkaudiod 等第三方进程）且从未 `VACUUM`，30 天膨胀至 778 MB（230 万行）。
 - **决策**：
-  - `store.append_signals(..., coalesce=True)` 对连续相同的无指标稳态信号（`status in {"up", "asleep"}` 且 `value is None`）保留“状态切换锚点 + 滑动最新心跳点”双行结构，原地更新最新心跳时间戳，既保留完整状态切换历史、心跳新鲜度与 `service.flapping` 关闭语义，又将稳态写入量压缩 99%+。
+  - `store.append_signals(..., coalesce=True)` 对同一小时桶内连续相同的无指标稳态信号（`status in {"up", "asleep"}` 且 `value is None`）保留“状态切换锚点 + 加权滑动最新心跳点”双行结构，原地推进最新心跳时间戳并累加 `samples` 计数，既精确保持可用率（`availability()`）、小时汇总（`compact()`）与 `service.flapping` 关闭语义，又将稳态 2 分钟遥测行数压缩 >93%。
   - `services.py` 默认过滤常见第三方高频噪声 launchd 进程（`DEFAULT_NOISY_LAUNCHD`，支持前缀与通配符），显式登记在 `services.yaml` 中的服务永远保留，且可通过 `ignore.filter_noisy: false` 关闭。
   - 新增事务外安全的 `store.vacuum(conn)` 及 `compact(..., vacuum_after=True)` 能力（不自动破坏线上库，待人工确认保留策略后择机清理）。
 

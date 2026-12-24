@@ -343,11 +343,15 @@ def append_signals(
 ) -> int:
     """Append signals, coalescing identical consecutive steady-state `up`/`asleep` readings.
 
-    Coalescing keeps the first reading of a steady run (the transition anchor) and advances the
-    timestamp of the second reading (the sliding heartbeat tip) in-place rather than inserting a
-    3rd+ identical row. Status transitions, non-quiescent states (`down`/`degraded`/`unknown`),
-    numeric measurements (`value is not None`), and any `detail` change (e.g. `pid` or `runs`)
-    are always inserted as distinct rows.
+    Coalescing is bounded to the same hour bucket: within an hour, the first reading of a steady
+    run stays as the transition anchor (`samples = 0`) and the second reading acts as a sliding
+    heartbeat tip whose `ts` advances in-place while `samples` counts how many raw readings the
+    tip represents. This preserves exact poll counts for `availability()` and `compact()` hourly
+    rollups while cutting steady 2-minute telemetry by >93%.
+
+    Status transitions, non-quiescent states (`down`/`degraded`/`unknown`), numeric measurements
+    (`value is not None`), and any `detail` change (e.g. `pid` or `runs`) are always inserted as
+    distinct rows.
     """
     count = 0
     for s in signals:
@@ -363,9 +367,13 @@ def append_signals(
             ).fetchall()
             if len(tail) == 2:
                 tip, anchor = tail[0], tail[1]
+                tip_detail = _loads(tip["detail"])
+                is_rollup = bool(
+                    tip["samples"] and isinstance(tip_detail, dict) and "statuses" in tip_detail
+                )
                 sig = _coalesce_signature(s.detail)
                 if (
-                    tip["samples"] == 0
+                    not is_rollup
                     and anchor["samples"] == 0
                     and tip["status"] == s.status
                     and anchor["status"] == s.status
@@ -373,13 +381,15 @@ def append_signals(
                     and anchor["value"] is None
                     and tip["unit"] is None
                     and anchor["unit"] is None
+                    and anchor["ts"] // HOUR == tip["ts"] // HOUR == ts // HOUR
                     and anchor["ts"] <= tip["ts"] <= ts
-                    and _coalesce_signature(_loads(tip["detail"])) == sig
+                    and _coalesce_signature(tip_detail) == sig
                     and _coalesce_signature(_loads(anchor["detail"])) == sig
                 ):
+                    next_samples = (int(tip["samples"]) or 1) + 1
                     conn.execute(
-                        "UPDATE signal SET ts = ?, detail = ? WHERE rowid = ?",
-                        (ts, raw_detail, tip["rowid"]),
+                        "UPDATE signal SET ts = ?, detail = ?, samples = ? WHERE rowid = ?",
+                        (ts, raw_detail, next_samples, tip["rowid"]),
                     )
                     count += 1
                     continue
@@ -400,7 +410,8 @@ def _signal(row: sqlite3.Row) -> Signal:
 def list_signals(conn: sqlite3.Connection, resource_id: str, *, since: int | None = None,
                  until: int | None = None, limit: int | None = None) -> list[Signal]:
     """Signals of one resource, oldest first; with `limit`, the latest `limit` of them."""
-    where, args = ["resource_id = ?"], [resource_id]
+    where = ["resource_id = ?"]
+    args: list[Any] = [resource_id]
     if since is not None:
         where.append("ts >= ?")
         args.append(since)

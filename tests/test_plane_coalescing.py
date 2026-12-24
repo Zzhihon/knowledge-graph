@@ -1,8 +1,10 @@
-"""Tests for plane `state.db` signal change-point coalescing, noisy-launchd filtering & VACUUM."""
+"""Tests for plane `state.db` signal coalescing, availability accuracy, filtering & VACUUM."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+
+import pytest
 
 from kg.plane import store
 from kg.plane.collectors import CollectContext, Collection, run_collector
@@ -12,12 +14,15 @@ from kg.plane.collectors.services import (
     load_registry,
     matches_ignore,
 )
-from kg.plane.store import DAY, Resource, Signal
+from kg.plane.heal.report import _availability as report_availability
+from kg.plane.queries import availability as queries_availability
+from kg.plane.store import DAY, HOUR, Resource, Signal
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-T0 = 1_780_000_000
+# Hour-aligned timestamp (1_779_998_400 % 3600 == 0) so multi-hour bucket tests are exact.
+T0 = 1_779_998_400
 TWO_MIN = 120
 
 
@@ -25,14 +30,15 @@ def _db(tmp_path: Path) -> store.sqlite3.Connection:
     return store.connect(tmp_path / "state.db")
 
 
-def test_steady_up_signals_coalesce_while_preserving_freshness_and_transitions(
+def test_steady_up_signals_coalesce_per_hour_while_preserving_freshness_and_transitions(
     tmp_path: Path,
 ) -> None:
     conn = _db(tmp_path)
     rid = "service:launchd:com.kg.web"
     store.upsert_resources(conn, [Resource(rid, "service", "kg-web", "services")], now=T0)
 
-    # Simulate 60 identical 2-minute healthy polls (2 hours), with realistic +-1s `started` jitter.
+    # Simulate 60 identical 2-minute healthy polls across exactly 2 hours (30 polls/hour),
+    # with realistic +-1s `started` jitter.
     for i in range(60):
         ts = T0 + i * TWO_MIN
         store.append_signals(
@@ -55,10 +61,14 @@ def test_steady_up_signals_coalesce_while_preserving_freshness_and_transitions(
         )
 
     rows = store.list_signals(conn, rid)
-    # Kept as exactly 2 rows: transition anchor (T0) + sliding heartbeat tip (T0 + 59*120).
-    assert len(rows) == 2
-    assert rows[0].ts == T0
-    assert rows[1].ts == T0 + 59 * TWO_MIN
+    # 2 rows per hour (anchor + weighted sliding heartbeat tip) instead of 60 raw rows.
+    assert len(rows) == 4
+    assert [(r.ts, r.samples) for r in rows] == [
+        (T0, 0),
+        (T0 + 29 * TWO_MIN, 29),
+        (T0 + 30 * TWO_MIN, 0),
+        (T0 + 59 * TWO_MIN, 29),
+    ]
 
     # Latest heartbeat freshness on resource listing reflects the most recent poll.
     (res,) = store.list_resources(conn, kind="service")
@@ -78,13 +88,45 @@ def test_steady_up_signals_coalesce_while_preserving_freshness_and_transitions(
         ],
     )
     after = store.list_signals(conn, rid)
-    assert [(s.ts, s.status) for s in after] == [
-        (T0, "up"),
-        (T0 + 59 * TWO_MIN, "up"),
+    assert [(s.ts, s.status) for s in after[-3:]] == [
         (t_down1, "down"),
         (t_down2, "down"),
         (t_recover, "up"),
     ]
+
+
+def test_coalesced_signals_preserve_exact_availability_and_compact_rollups(tmp_path: Path) -> None:
+    """60 steady `up` polls across 2 hours + 2 `down` polls must keep exact 60/62 availability
+    in both overview queries and weekly reports, and fold cleanly into hourly rollups."""
+    conn = _db(tmp_path)
+    rid = "service:launchd:com.kg.api"
+    store.upsert_resources(conn, [Resource(rid, "service", "kg-api", "services")], now=T0)
+
+    for i in range(60):
+        store.append_signals(conn, [Signal(rid, T0 + i * TWO_MIN, "up", detail={"pid": 42})])
+    store.append_signals(
+        conn,
+        [
+            Signal(rid, T0 + 60 * TWO_MIN, "down", detail={"pid": None}),
+            Signal(rid, T0 + 61 * TWO_MIN, "down", detail={"pid": None}),
+        ],
+    )
+
+    signals = store.list_signals(conn, rid)
+    assert queries_availability(signals) == pytest.approx(round(60 / 62, 4))
+    assert report_availability(conn, rid, T0, T0 + 3 * HOUR) == pytest.approx(60 / 62)
+
+    # Compact after 40 days: each hour folds into one rollup with exact total sample counts.
+    res = store.compact(conn, now=T0 + 40 * DAY)
+    assert res.buckets == 3
+    rollups = store.list_signals(conn, rid)
+    assert [(r.ts, r.status, r.samples) for r in rollups] == [
+        (T0, "up", 30),
+        (T0 + HOUR, "up", 30),
+        (T0 + 2 * HOUR, "down", 2),
+    ]
+    assert queries_availability(rollups) == pytest.approx(round(60 / 62, 4))
+    assert report_availability(conn, rid, T0, T0 + 3 * HOUR) == pytest.approx(60 / 62)
 
 
 def test_pid_or_runs_change_prevents_coalescing_so_flapping_is_preserved(tmp_path: Path) -> None:
@@ -155,7 +197,7 @@ def test_compact_with_vacuum_and_safe_vacuum_guards(tmp_path: Path) -> None:
     old = [Signal(rid, T0 + i * 60, "up", 10.0 + i, "ms") for i in range(5)]
     store.append_signals(conn, old)
 
-    # Inside an active transaction, vacuum() safely returns False instead of raising OperationalError.
+    # Inside an active transaction, vacuum() safely returns False instead of raising.
     with store.transaction(conn):
         assert store.vacuum(conn) is False
 
