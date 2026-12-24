@@ -1,11 +1,5 @@
-"""Knowledge Graph package skeleton for the staged refactor."""
+"""Knowledge Graph package.
 
-from . import agent, application, domain, infrastructure, interfaces
-
-__all__ = [
-    "agent",
-    "application",
-    "domain",
-    "infrastructure",
-    "interfaces",
-]
+Subpackages are imported where used, not here: `kg.retrieval` alone runs the model server on a
+machine that has none of the web, agent or database dependencies.
+"""

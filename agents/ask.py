@@ -179,8 +179,8 @@ def _stream_answer(
     Returns the full accumulated text (used by auto-ingest).
     """
     if client is None:
-        from agents.api_client import get_anthropic_client
-        client, model = get_anthropic_client()
+        from agents.api_client import get_ask_client
+        client, model = get_ask_client()
 
     sys_prompt = system_prompt or _SYSTEM_PROMPT
 
@@ -239,8 +239,8 @@ def _stream_answer_sse(
         The full accumulated text.
     """
     if client is None:
-        from agents.api_client import get_anthropic_client
-        client, model = get_anthropic_client()
+        from agents.api_client import get_ask_client
+        client, model = get_ask_client()
 
     sys_prompt = system_prompt or _SYSTEM_PROMPT
 
@@ -423,8 +423,8 @@ def ask(
                 border_style="yellow",
             ))
 
-            from agents.api_client import get_fallback_client
-            client, model = get_fallback_client(fb.key_index)
+            from agents.api_client import get_ask_client
+            client, model = get_ask_client(fb.key_index)
 
             console.print(Panel(
                 f"[bold]{question}[/]",
@@ -531,8 +531,8 @@ def ask_stream(
                 "data": {"message": "知识库无结果，Fallback 直接回答...", "phase": "fallback"},
             }
 
-            from agents.api_client import get_fallback_client
-            client, model = get_fallback_client(fb.key_index)
+            from agents.api_client import get_ask_client
+            client, model = get_ask_client(fb.key_index)
 
             gen = _stream_answer_sse(
                 question, None, model,
@@ -579,8 +579,8 @@ def ask_stream(
 
     context = _build_context(results, config, use_graph=use_graph)
 
-    from agents.api_client import get_anthropic_client
-    client, model = get_anthropic_client()
+    from agents.api_client import get_ask_client
+    client, model = get_ask_client()
 
     gen = _stream_answer_sse(question, context, model, client=client)
     try:

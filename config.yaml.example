@@ -160,6 +160,15 @@ agent:
 
   # API 代理配置
   base_url: "https://your-proxy-url.example.com"
+
+  # 检索模型服务（kg models serve 的地址），可选。不写就在每个 kg 进程里各自加载模型。
+  # model_server: "http://127.0.0.1:8790"
+
+  # 智能问答（kg ask、网页「探索与问答」）用的模型，可选。不写就用上面的 api_keys。
+  # 本机 Magpie 网关走 /v1/messages，不需要 key；思考型模型（如 hy4）会先用掉一部分输出额度。
+  # ask:
+  #   base_url: "http://127.0.0.1:3425"
+  #   model: "workbuddy/hy4std"
   embedding_dim: 3072
   vector_db: "weaviate"
   vector_db_path: "./indexes/weaviate"

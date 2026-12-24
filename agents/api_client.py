@@ -22,6 +22,32 @@ def _is_openai_model(model: str) -> bool:
     return model.startswith(("gpt-", "o1", "o3", "o4"))
 
 
+def _new_anthropic(key: str, base_url: str) -> anthropic.Anthropic:
+    """An Anthropic client that only uses the given key, never ANTHROPIC_* from the environment.
+
+    A loopback base_url (a local gateway such as Magpie) bypasses any system proxy.
+    """
+    host = httpx.URL(base_url).host if base_url else ""
+    local = host in ("127.0.0.1", "localhost", "::1")
+    # 清除环境变量以避免冲突
+    env_backup = {}
+    for env_key in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]:
+        if env_key in os.environ:
+            env_backup[env_key] = os.environ.pop(env_key)
+    try:
+        return anthropic.Anthropic(
+            api_key=key,
+            base_url=base_url if base_url else None,
+            http_client=httpx.Client(
+                timeout=httpx.Timeout(180.0, connect=30.0),
+                trust_env=not local,
+            ),
+        )
+    finally:
+        for env_key, env_value in env_backup.items():
+            os.environ[env_key] = env_value
+
+
 class UnifiedClient:
     """Wraps either Anthropic or OpenAI client behind a common interface."""
 
@@ -40,22 +66,7 @@ class UnifiedClient:
             # Auto-detect input format: "list" or "string", None = not yet probed
             self._openai_input_fmt: str | None = None
         else:
-            # 清除环境变量以避免冲突
-            env_backup = {}
-            for env_key in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]:
-                if env_key in os.environ:
-                    env_backup[env_key] = os.environ.pop(env_key)
-            try:
-                self._anthropic = anthropic.Anthropic(
-                    api_key=key_config.key,
-                    base_url=base_url if base_url else None,
-                    http_client=httpx.Client(
-                        timeout=httpx.Timeout(180.0, connect=30.0),
-                    ),
-                )
-            finally:
-                for env_key, env_value in env_backup.items():
-                    os.environ[env_key] = env_value
+            self._anthropic = _new_anthropic(key_config.key, base_url)
             self._openai = None
 
     _CONT_MSG = "请继续输出，从上次中断处严格续写，不要重复已输出的内容。"
@@ -393,6 +404,24 @@ def get_fallback_client(key_index: int = 0) -> tuple[anthropic.Anthropic, str]:
     if uc._anthropic is None:
         raise RuntimeError(f"api_keys[{key_index}] is not an Anthropic client")
     return uc._anthropic, key_config.model
+
+
+def get_ask_client(fallback_key_index: int | None = None) -> tuple[anthropic.Anthropic, str]:
+    """Client for 智能问答: `agent.ask` when configured, else the shared pool.
+
+    Args:
+        fallback_key_index: without `agent.ask`, use this api_keys entry (knowledge-miss
+            fallback) instead of the weighted pool.
+    """
+    from agents.config import load_config
+
+    ask = load_config().agent.ask
+    if ask is not None:
+        # Local gateways ignore the key, but the SDK refuses to send a request without one.
+        return _new_anthropic(ask.key or "local", ask.base_url), ask.model
+    if fallback_key_index is not None:
+        return get_fallback_client(fallback_key_index)
+    return get_anthropic_client()
 
 
 def get_anthropic_client() -> tuple[anthropic.Anthropic, str]:

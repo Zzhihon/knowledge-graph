@@ -1,14 +1,22 @@
-"""Local embedding and reranking models. Nothing here sends text off the machine.
+"""Embedding and reranking models, run on this machine or on the owner's model server.
 
 Models are read from the local Hugging Face cache only (`local_files_only`); downloading is a
 separate, explicit step (`kg index rebuild --download`), so a query never waits on the network.
 Loaded models are kept per process, so the API server pays the load time once.
+
+With a model server (`agent.model_server` in config.yaml, or KG_MODEL_SERVER) every process
+sends texts to one `kg models serve` instead of loading its own copy of the models. That server
+is the owner's own machine on the tailnet; text never goes to a third party. When it does not
+answer, calls fall back to loading the model here and retry the server after a pause.
 """
 
 from __future__ import annotations
 
+import base64
+import logging
 import os
 import threading
+import time
 from typing import TYPE_CHECKING, Any
 
 from kg.retrieval.errors import EmbeddingError, RerankError
@@ -35,6 +43,60 @@ def query_prompt(model: str) -> str:
 
 _lock = threading.Lock()
 _cache: dict[tuple[str, str], Any] = {}
+logger = logging.getLogger(__name__)
+
+# A sleeping server costs one connect timeout, then local models until the pause ends.
+_CONNECT_TIMEOUT = 2.0
+_RETRY_AFTER = 60.0
+_server_down_until = 0.0
+
+
+def model_server() -> str:
+    """The model server URL, or "" to run models in this process."""
+    url = os.environ.get("KG_MODEL_SERVER")
+    if url is None:
+        from agents.config import load_config
+
+        try:
+            url = load_config().agent.model_server
+        except FileNotFoundError:
+            url = ""
+    return url.rstrip("/")
+
+
+def _remote(path: str, body: dict[str, Any], server: str) -> dict[str, Any] | None:
+    """POST to the model server; None when it is down, so the caller runs the model here."""
+    global _server_down_until
+    if not server or time.monotonic() < _server_down_until:
+        return None
+    import httpx
+
+    try:
+        res = httpx.post(
+            f"{server}{path}", json=body, trust_env=False,
+            timeout=httpx.Timeout(120.0, connect=_CONNECT_TIMEOUT),
+        )
+        res.raise_for_status()
+        return res.json()
+    except httpx.HTTPError as exc:
+        _server_down_until = time.monotonic() + _RETRY_AFTER
+        logger.warning("model server %s failed (%s); using local models for %.0fs",
+                       server, exc, _RETRY_AFTER)
+        return None
+
+
+def encode_array(vecs: np.ndarray) -> dict[str, Any]:
+    import numpy as np
+
+    vecs = np.ascontiguousarray(vecs, dtype=np.float32)
+    return {"shape": list(vecs.shape), "data": base64.b64encode(vecs.tobytes()).decode()}
+
+
+def decode_array(payload: dict[str, Any]) -> np.ndarray:
+    import numpy as np
+
+    raw = base64.b64decode(payload["data"])
+    return np.frombuffer(raw, dtype=np.float32).reshape(payload["shape"]).copy()
 
 
 def _device() -> str:
@@ -70,11 +132,14 @@ def _load(kind: str, name: str, download: bool) -> Any:
 
 class Embedder:
     def __init__(
-        self, name: str = DEFAULT_EMBED_MODEL, *, max_tokens: int = 1024, download: bool = False
+        self, name: str = DEFAULT_EMBED_MODEL, *, max_tokens: int = 1024, download: bool = False,
+        server: str | None = None,
     ) -> None:
         self.name = name
         self.max_tokens = max_tokens
         self.download = download
+        # None: use the configured model server; "": always run here (the server itself).
+        self.server = model_server() if server is None else server
 
     def _model(self) -> Any:
         try:
@@ -89,49 +154,60 @@ class Embedder:
 
     @property
     def dim(self) -> int:
+        if self.server:
+            return int(self.encode(["dim"], prompt="").shape[1])
         return int(self._model().get_sentence_embedding_dimension())
 
-    def documents(self, texts: list[str], batch_size: int = 16) -> np.ndarray:
+    def encode(self, texts: list[str], *, prompt: str, batch_size: int = 16) -> np.ndarray:
+        """Normalized vectors for `prompt + text`, in input order."""
+        body = {"model": self.name, "texts": texts, "prompt": prompt,
+                "max_tokens": self.max_tokens, "batch_size": batch_size}
+        got = _remote("/embed", body, self.server)
+        if got is not None:
+            return decode_array(got)
+        return self._encode_here(texts, prompt=prompt, batch_size=batch_size)
+
+    def _encode_here(self, texts: list[str], *, prompt: str, batch_size: int) -> np.ndarray:
         model = self._model()
         # Sorting by length keeps padding (and memory) down on long-tailed batches.
         order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
         try:
             vecs = model.encode(
-                [texts[i] for i in order],
+                [prompt + texts[i] for i in order],
                 batch_size=batch_size,
                 normalize_embeddings=True,
                 convert_to_numpy=True,
                 show_progress_bar=False,
             )
         except Exception as exc:
-            raise EmbeddingError(f"条目向量计算失败：{exc}") from exc
+            raise EmbeddingError(f"向量计算失败：{exc}") from exc
         out = vecs.copy()
         out[order] = vecs
         return out
 
+    def documents(self, texts: list[str], batch_size: int = 16) -> np.ndarray:
+        return self.encode(texts, prompt="", batch_size=batch_size)
+
     def query(self, text: str) -> np.ndarray:
-        model = self._model()
-        try:
-            vec = model.encode(
-                [query_prompt(self.name) + text],
-                normalize_embeddings=True,
-                convert_to_numpy=True,
-                show_progress_bar=False,
-            )[0]
-        except Exception as exc:
-            raise EmbeddingError(f"查询向量计算失败：{exc}") from exc
-        return vec
+        return self.encode([text], prompt=query_prompt(self.name))[0]
 
 
 class Reranker:
     def __init__(
-        self, name: str = DEFAULT_RERANK_MODEL, *, max_tokens: int = 512, download: bool = False
+        self, name: str = DEFAULT_RERANK_MODEL, *, max_tokens: int = 512, download: bool = False,
+        server: str | None = None,
     ) -> None:
         self.name = name
         self.max_tokens = max_tokens
         self.download = download
+        self.server = model_server() if server is None else server
 
     def scores(self, query: str, passages: list[str]) -> list[float]:
+        body = {"model": self.name, "query": query, "passages": passages,
+                "max_tokens": self.max_tokens}
+        got = _remote("/rerank", body, self.server)
+        if got is not None:
+            return [float(x) for x in got["scores"]]
         try:
             model = _load("rerank", self.name, self.download)
             model.max_length = self.max_tokens

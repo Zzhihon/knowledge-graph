@@ -83,10 +83,15 @@ export function streamSSE(
     const decoder = new TextDecoder()
     let buffer = ''
     let failed = false
+    let finished = false
 
     while (true) {
       const { done, value } = await reader.read()
-      if (done) break
+      if (done) {
+        // A stream that stops before `sources` or `error` would leave the page waiting forever.
+        if (!finished && !failed) opts.onError?.('回答中断：服务端没有返回结果，看 kg serve 的日志')
+        break
+      }
       buffer += decoder.decode(value, { stream: true })
 
       const lines = buffer.split('\n')
@@ -109,6 +114,7 @@ export function streamSSE(
                 opts.onError?.(data.hint ? `${data.message}（${data.hint}）` : data.message)
                 break
               case 'sources':
+                finished = true
                 opts.onDone(data.sources)
                 break
               case 'status':

@@ -67,6 +67,18 @@ class APIKeyConfig:
 
 
 @dataclass(frozen=True)
+class AskLLMConfig:
+    """The model behind 智能问答 (`kg ask`, web /api/ask), kept apart from the api_keys pool.
+
+    Typically a local gateway such as Magpie (http://127.0.0.1:3425) speaking /v1/messages.
+    """
+
+    base_url: str
+    model: str
+    key: str = ""
+
+
+@dataclass(frozen=True)
 class AgentConfig:
     """Agent runtime settings."""
 
@@ -85,6 +97,8 @@ class AgentConfig:
     weaviate_grpc_port: int = 50050
     bm25_b: float = 0.75
     bm25_k1: float = 1.5
+    ask: AskLLMConfig | None = None
+    model_server: str = ""  # `kg models serve` URL for retrieval models; "" runs them in-process
 
 
 @dataclass(frozen=True)
@@ -204,7 +218,18 @@ def _parse_agent(raw: dict[str, Any]) -> AgentConfig:
         weaviate_grpc_port=int(raw.get("weaviate_grpc_port", 50050)),
         bm25_b=float(raw.get("bm25_b", 0.75)),
         bm25_k1=float(raw.get("bm25_k1", 1.5)),
+        ask=_parse_ask_llm(raw.get("ask")),
+        model_server=raw.get("model_server", ""),
     )
+
+
+def _parse_ask_llm(raw: dict[str, Any] | None) -> AskLLMConfig | None:
+    """Parse agent.ask; absent means Q&A uses the shared api_keys pool."""
+    if not raw:
+        return None
+    if not raw.get("base_url") or not raw.get("model"):
+        raise ValueError("agent.ask 需要同时写 base_url 和 model")
+    return AskLLMConfig(base_url=raw["base_url"], model=raw["model"], key=raw.get("key", ""))
 
 
 def _parse_fallback(raw: dict[str, Any]) -> FallbackConfig:

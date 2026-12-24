@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["search"])
 
@@ -99,15 +102,25 @@ def post_ask(req: AskRequest) -> StreamingResponse:
     """RAG question-answering with SSE streaming."""
     from kg.application.services.ask_service import ask_stream
 
+    def event(event_type: str, data: dict[str, Any]) -> str:
+        return f"event: {event_type}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
     def event_generator():
-        for chunk in ask_stream(
-            question=req.question,
-            top_k=req.top_k,
-            domain=req.domain,
-        ):
-            event_type = chunk["type"]
-            data = json.dumps(chunk["data"], ensure_ascii=False)
-            yield f"event: {event_type}\ndata: {data}\n\n"
+        try:
+            for chunk in ask_stream(
+                question=req.question,
+                top_k=req.top_k,
+                domain=req.domain,
+            ):
+                yield event(chunk["type"], chunk["data"])
+        except Exception as exc:
+            # The response is already streaming, so a raised error would just cut the stream
+            # and leave the page waiting. Send the reason as an error event instead.
+            logger.exception("ask failed")
+            yield event("error", {
+                "message": f"回答失败：{type(exc).__name__}: {exc}",
+                "hint": "看 kg serve 的日志；模型地址在 config.yaml 的 agent.ask",
+            })
 
     return StreamingResponse(
         event_generator(),

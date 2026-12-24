@@ -43,6 +43,22 @@ def test_ask_route_streams_events_from_new_ask_service_surface() -> None:
     mock_stream.assert_called_once_with(question="what is mcp?", top_k=5, domain=None)
 
 
+def test_ask_route_turns_a_mid_stream_failure_into_an_error_event() -> None:
+    client = TestClient(app)
+
+    def failing_stream(**_: object):
+        yield {"type": "status", "data": {"message": "generating"}}
+        raise ConnectionError("upstream down")
+
+    with patch("kg.application.services.ask_service.ask_stream", side_effect=failing_stream):
+        response = client.post("/api/ask", json={"question": "what is mcp?"})
+
+    assert response.status_code == 200
+    assert "event: status" in response.text
+    assert "event: error" in response.text
+    assert "ConnectionError: upstream down" in response.text
+
+
 def test_sync_route_uses_new_sync_service_surface() -> None:
     client = TestClient(app)
 
