@@ -119,12 +119,14 @@ class Index:
     def manifest(self) -> dict[str, Any] | None:
         if not self.manifest_path.exists():
             return None
-        return json.loads(self.manifest_path.read_text(encoding="utf-8"))
+        data: dict[str, Any] = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+        return data
 
     def status(self) -> dict[str, Any]:
         if not self.status_path.exists():
             return {}
-        return json.loads(self.status_path.read_text(encoding="utf-8"))
+        data: dict[str, Any] = json.loads(self.status_path.read_text(encoding="utf-8"))
+        return data
 
     def _record(
         self,

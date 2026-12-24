@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import re
 import subprocess
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import frontmatter
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
+    from pathlib import Path
 
 VAULT_ENTRY_DIRS: tuple[str, ...] = (
     "01-Principles",
@@ -270,7 +270,6 @@ def git_entry_history(
         "log",
         f"-n{max(int(limit), 1)}",
         "--follow",
-        "--name-status",
         "-p",
         f"--format={fmt}",
         "--",
@@ -295,20 +294,19 @@ def git_entry_history(
         commit_sha, timestamp, subject = header
         rest = lines[1:]
 
-        status_code = "M"
-        diff_start = 0
+        diff_start = len(rest)
         for i, line in enumerate(rest):
             if line.startswith("diff --git "):
                 diff_start = i
                 break
-            stripped = line.strip()
-            if stripped and stripped[0] in ("A", "M", "D", "R") and "\t" in stripped:
-                status_code = stripped[0]
-        else:
-            diff_start = len(rest)
 
         diff_text = "\n".join(rest[diff_start:]).strip()
-        change_type = {"A": "created", "D": "deleted"}.get(status_code, "modified")
+        if "\nnew file mode " in f"\n{diff_text}":
+            change_type = "created"
+        elif "\ndeleted file mode " in f"\n{diff_text}":
+            change_type = "deleted"
+        else:
+            change_type = "modified"
         records.append({
             "entry_id": entry_id,
             "change_type": change_type,

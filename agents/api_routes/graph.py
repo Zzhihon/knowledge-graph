@@ -162,8 +162,9 @@ def get_graph_network() -> dict[str, Any]:
 def get_backlinks(entry_id: str) -> list[dict[str, str]]:
     """Get all entries that reference the given entry (backlinks)."""
     from agents.backlinks import find_backlinks
+    from agents.config import load_config
 
-    backlinks = find_backlinks(entry_id)
+    backlinks = find_backlinks(entry_id, config=load_config())
     return [bl.to_dict() for bl in backlinks]
 
 

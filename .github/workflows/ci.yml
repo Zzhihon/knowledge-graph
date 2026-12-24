@@ -22,7 +22,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies (dev, no heavy local ML models)
-        run: uv sync --extra dev
+        run: uv sync --frozen --extra dev
 
       - name: Architecture, security & contract gates
         run: |

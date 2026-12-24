@@ -945,6 +945,7 @@ class _RowsView:
     def __init__(self, rows: list[dict[str, Any]], columns: tuple[str, ...]) -> None:
         self._rows = rows
         self._columns = columns
+        self.schema = _SchemaView(list(columns))
 
     def select(self, cols: Sequence[str]) -> _RowsView:
         return _RowsView(
