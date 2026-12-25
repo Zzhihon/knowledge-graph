@@ -34,8 +34,10 @@ var (
 		"*arkaudiod*",
 		"com.microsoft.OneDrive",
 		"com.microsoft.autoupdate",
+		"com.microsoft.update.agent",
 		"com.google.keystone",
 		"com.google.GoogleUpdater",
+		"com.stablyai.orca.terminal.*",
 	}
 	serviceGroups = []string{"mine", "tool", "system"}
 	groupAliases  = map[string]string{

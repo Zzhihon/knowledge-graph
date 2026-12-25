@@ -65,8 +65,10 @@ DEFAULT_NOISY_LAUNCHD = (
     "*arkaudiod*",
     "com.microsoft.OneDrive",
     "com.microsoft.autoupdate",
+    "com.microsoft.update.agent",
     "com.google.keystone",
     "com.google.GoogleUpdater",
+    "com.stablyai.orca.terminal.*",
 )
 GROUPS = ("mine", "tool", "system")
 _GROUP_ALIASES = {"本人": "mine", "本人的": "mine", "工具": "tool", "工具的": "tool",

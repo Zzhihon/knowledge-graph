@@ -189,6 +189,275 @@ func TestNumericSignalsAndDetailChangesDoNotCoalesce(t *testing.T) {
 	}
 }
 
+func TestCoalescingIgnoresVolatileTelemetryAndPreservesStateTransitions(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer st.Close()
+
+	// 1. Real production scheduled cron (`com.bt1q.claude-chain-probe`): `runs` increments
+	// every tick (`11226 -> 11227 -> 11229 -> 11231`) while status stays steady `asleep`.
+	cronID := "service:launchd:com.bt1q.claude-chain-probe"
+	runsSeq := []int{11226, 11227, 11229, 11231, 11233}
+	for i, runs := range runsSeq {
+		if _, err := st.AppendSignals(ctx, []Signal{
+			{
+				ResourceID: cronID,
+				TS:         testT0 + int64(i)*testTwoMin,
+				Status:     "asleep",
+				Detail: map[string]any{
+					"alert": false, "expected_port": nil, "group": "tool", "health": nil,
+					"last_exit": 0, "loaded": true, "mode": "scheduled", "pid": nil,
+					"port_ok": nil, "ports": []int{}, "runs": runs, "started": nil,
+				},
+			},
+		}, true); err != nil {
+			t.Fatalf("append cron poll %d: %v", i, err)
+		}
+	}
+	cronRows, err := st.ListSignals(ctx, cronID, nil, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cronRows) != 2 || cronRows[0].Samples != 0 || cronRows[1].Samples != 4 {
+		t.Fatalf("scheduled cron should coalesce to 2 rows (0, 4), got %+v", cronRows)
+	}
+	if gotRuns := asInt(cronRows[1].Detail["runs"]); gotRuns != 11233 {
+		t.Fatalf("tip detail must retain latest runs=11233, got %d", gotRuns)
+	}
+
+	// 2. Alerting `keepalive` job: `runs` increments MUST NOT coalesce (preserves `service.flapping`).
+	flapID := "service:launchd:com.kg.keepalive"
+	for i := range 4 {
+		if _, err := st.AppendSignals(ctx, []Signal{
+			{
+				ResourceID: flapID,
+				TS:         testT0 + int64(i)*60,
+				Status:     "up",
+				Detail: map[string]any{
+					"alert": true, "mode": "keepalive", "pid": 500, "runs": 1 + i,
+				},
+			},
+		}, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	flapRows, err := st.ListSignals(ctx, flapID, nil, nil, 0)
+	if err != nil || len(flapRows) != 4 {
+		t.Fatalf("alerting keepalive runs change must not coalesce; got %d rows (err=%v)", len(flapRows), err)
+	}
+
+	// 3. Volatile telemetry keys (`latency_ms`, `elapsed_ms`, `rss`, `cpu`, `uptime`,
+	// `checked_at`, `ts`, nested `health.ms`) + +-2s `started` jitter coalesce cleanly,
+	// while >2s `started` jump or `port_ok`/`last_exit`/`loaded`/`alert` changes break coalescing.
+	webID := "service:launchd:kg-web"
+	startedJitter := []int64{testT0 - 500, testT0 - 499, testT0 - 498, testT0 - 500}
+	for i, started := range startedJitter {
+		if _, err := st.AppendSignals(ctx, []Signal{
+			{
+				ResourceID: webID,
+				TS:         testT0 + int64(i)*testTwoMin,
+				Status:     "up",
+				Detail: map[string]any{
+					"pid": 2399, "mode": "keepalive", "alert": true, "loaded": true,
+					"last_exit": 0, "port_ok": true, "runs": 1, "started": started,
+					"latency_ms": 1.2 + float64(i), "elapsed_ms": 10 + i, "elapsed": i,
+					"rss": 12000 + i*100, "cpu": 0.5 + float64(i)*0.1,
+					"uptime": 3600 + i*120, "checked_at": testT0 + int64(i)*testTwoMin,
+					"ts":     testT0 + int64(i)*testTwoMin,
+					"health": map[string]any{"url": "http://127.0.0.1:8765/health", "code": 200, "ok": true, "ms": 1.1 + float64(i)},
+				},
+			},
+		}, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	webRows, err := st.ListSignals(ctx, webID, nil, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(webRows) != 2 || webRows[0].Samples != 0 || webRows[1].Samples != 3 {
+		t.Fatalf("volatile telemetry + +-2s started jitter should coalesce to [0, 3], got %+v", webRows)
+	}
+	if gotUptime := asInt(webRows[1].Detail["uptime"]); gotUptime != 3600+3*120 {
+		t.Fatalf("sliding tip must preserve latest detail payload, got uptime=%d", gotUptime)
+	}
+
+	// Now verify state-bearing changes break coalescing: port_ok=false and alert=false,
+	// while unchanged pid still tolerates derived `started` skew (e.g. macOS sleep/wake).
+	if _, err := st.AppendSignals(ctx, []Signal{
+		{
+			ResourceID: webID,
+			TS:         testT0 + 4*testTwoMin,
+			Status:     "up",
+			Detail: map[string]any{
+				"pid": 2399, "mode": "keepalive", "alert": true, "loaded": true,
+				"last_exit": 0, "port_ok": true, "runs": 1, "started": testT0 - 380, // sleep skew, same pid
+				"health": map[string]any{"url": "http://127.0.0.1:8765/health", "code": 200, "ok": true, "ms": 1.0},
+			},
+		},
+		{
+			ResourceID: webID,
+			TS:         testT0 + 5*testTwoMin,
+			Status:     "up",
+			Detail: map[string]any{
+				"pid": 2399, "mode": "keepalive", "alert": true, "loaded": true,
+				"last_exit": 0, "port_ok": false, "runs": 1, "started": testT0 - 380,
+				"health": map[string]any{"url": "http://127.0.0.1:8765/health", "code": 200, "ok": true, "ms": 1.0},
+			},
+		},
+		{
+			ResourceID: webID,
+			TS:         testT0 + 6*testTwoMin,
+			Status:     "up",
+			Detail: map[string]any{
+				"pid": 2399, "mode": "keepalive", "alert": false, "loaded": true,
+				"last_exit": 0, "port_ok": false, "runs": 1, "started": testT0 - 380,
+				"health": map[string]any{"url": "http://127.0.0.1:8765/health", "code": 200, "ok": true, "ms": 1.0},
+			},
+		},
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	webRowsAfter, err := st.ListSignals(ctx, webID, nil, nil, 0)
+	if err != nil || len(webRowsAfter) != 4 || webRowsAfter[1].Samples != 4 {
+		t.Fatalf("expected 4 rows with tip samples=4 after sleep skew + 2 state changes, got %+v (err=%v)", webRowsAfter, err)
+	}
+
+	// Without pid/pids identity, `started` tolerates +-2s jitter but splits on larger jumps.
+	noPidID := "service:launchd:com.kg.nopid"
+	for i, started := range []int64{testT0 - 500, testT0 - 499, testT0 - 498, testT0 - 400} {
+		if _, err := st.AppendSignals(ctx, []Signal{
+			{
+				ResourceID: noPidID,
+				TS:         testT0 + int64(i)*testTwoMin,
+				Status:     "up",
+				Detail:     map[string]any{"started": started, "loaded": true},
+			},
+		}, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	noPidRows, err := st.ListSignals(ctx, noPidID, nil, nil, 0)
+	if err != nil || len(noPidRows) != 3 || noPidRows[1].Samples != 2 {
+		t.Fatalf("no-pid started +-2s jitter should coalesce first 3 and split on +100s jump, got %+v (err=%v)", noPidRows, err)
+	}
+
+	// 4. Remote heartbeat service (`service:remote:mac-air:local.ticket-monitor`):
+	// fluctuating `value` (`unit="s"`) + `heartbeat_age_s` coalesces while up, updating tip value/detail.
+	remoteID := "service:remote:mac-air:local.ticket-monitor"
+	unitS := "s"
+	ages := []float64{5, 4, 29, 28, 12}
+	for i, age := range ages {
+		v := age
+		if _, err := st.AppendSignals(ctx, []Signal{
+			{
+				ResourceID: remoteID,
+				TS:         testT0 + int64(i)*300,
+				Status:     "up",
+				Value:      &v,
+				Unit:       &unitS,
+				Detail: map[string]any{
+					"alert": true, "group": "mine", "heartbeat_age_s": int(age),
+					"loaded": true, "mode": "keepalive", "pid": 878, "reachable": true,
+					"runs": 1, "state": "running", "fares": []any{"HKG-NRT"},
+				},
+			},
+		}, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remRows, err := st.ListSignals(ctx, remoteID, nil, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(remRows) != 2 || remRows[0].Samples != 0 || remRows[1].Samples != 4 {
+		t.Fatalf("remote heartbeat service should coalesce to [0, 4], got %+v", remRows)
+	}
+	if remRows[1].Value == nil || *remRows[1].Value != 12 || asInt(remRows[1].Detail["heartbeat_age_s"]) != 12 {
+		t.Fatalf("remote tip must keep latest value/heartbeat_age_s=12, got val=%v det=%+v", remRows[1].Value, remRows[1].Detail)
+	}
+
+	// 5. Discrete count gauges (`session` turns, `project` sessions) coalesce when value is equal
+	// and split immediately when value increments.
+	sessID := "session:claude:abc"
+	unitTurns := "turns"
+	turns := []float64{3, 3, 3, 3, 4}
+	for i, tv := range turns {
+		v := tv
+		if _, err := st.AppendSignals(ctx, []Signal{
+			{
+				ResourceID: sessID,
+				TS:         testT0 + int64(i)*300,
+				Status:     "degraded",
+				Value:      &v,
+				Unit:       &unitTurns,
+				Detail:     map[string]any{"state": "waiting"},
+			},
+		}, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sessRows, err := st.ListSignals(ctx, sessID, nil, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sessRows) != 3 || sessRows[0].Samples != 0 || sessRows[1].Samples != 3 || sessRows[2].Samples != 0 || *sessRows[2].Value != 4 {
+		t.Fatalf("discrete turns gauge should yield [0, 3, 0(val=4)], got %+v", sessRows)
+	}
+
+	// 6. Non-alerting `down` (`homebrew.mxcl.mysql`, alert=false) & steady `unknown` (`com.multica.imate`)
+	// coalesce cleanly while preserving exact availability weights!
+	mysqlID := "service:launchd:homebrew.mxcl.mysql"
+	for i := range 10 {
+		if _, err := st.AppendSignals(ctx, []Signal{
+			{
+				ResourceID: mysqlID,
+				TS:         testT0 + int64(i)*testTwoMin,
+				Status:     "down",
+				Detail: map[string]any{
+					"alert": false, "mode": "keepalive", "loaded": true,
+					"last_exit": 0, "pid": nil, "runs": 67647 + i*12,
+				},
+			},
+		}, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Plus 2 up readings -> exact 2/12 availability.
+	for i := 10; i < 12; i++ {
+		if _, err := st.AppendSignals(ctx, []Signal{
+			{
+				ResourceID: mysqlID,
+				TS:         testT0 + int64(i)*testTwoMin,
+				Status:     "up",
+				Detail: map[string]any{
+					"alert": false, "mode": "keepalive", "loaded": true,
+					"last_exit": 0, "pid": 999, "runs": 67767,
+				},
+			},
+		}, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mysqlRows, err := st.ListSignals(ctx, mysqlID, nil, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mysqlRows) != 4 || mysqlRows[0].Samples != 0 || mysqlRows[1].Samples != 9 {
+		t.Fatalf("non-alerting down should coalesce to [0, 9] + 2 up rows, got %+v", mysqlRows)
+	}
+	repAvail, totalSamples, err := st.ReportAvailability(ctx, mysqlID, testT0, testT0+Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repAvail == nil || math.Abs(*repAvail-2.0/12.0) > 1e-9 || totalSamples != 12 {
+		t.Fatalf("ReportAvailability = (%v, %d), want (%v, 12)", repAvail, totalSamples, 2.0/12.0)
+	}
+}
+
 func TestIncidentsQueriesAndReadOnlyEnforcement(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "state.db")

@@ -133,7 +133,6 @@ strength = coverage * 0.3 + depth * 0.3 + freshness * 0.2 + confidence * 0.2
 │   ├── kg-quiz.md          # /sc:kg-quiz 命令定义
 │   └── kg-review.md        # /sc:kg-review 命令定义
 ├── scripts/                 # 自动化脚本
-│   ├── post-write-hook.sh  # PostToolUse hook: 写入后自动链接发现
 │   ├── session-kg-load.sh  # UserPromptSubmit hook: 会话自动上下文加载
 │   ├── review-reminder.py  # 每日复习提醒 (macOS 通知)
 │   └── weekly-radar.py     # 每周知识域强度报告

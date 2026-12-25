@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
-# Zero-downtime Tier 1–3 cutover & rollback manager for the Go single binary (`bin/kg-go`).
+# Zero-downtime Tier 1–3 & Phase G4 cutover & rollback manager for the Go single binary (`bin/kg-go`).
 #
 # Safety guarantees:
-# - Never touches `local.kg-models-bridge.plist`, `kg-memory-worker`, `kg-memory-dream`,
-#   `com.kg.review-reminder.plist`, or `com.kg.weekly-radar.plist`.
+# - Never touches `local.kg-models-bridge.plist`, `com.kg.review-reminder.plist`,
+#   or `com.kg.weekly-radar.plist`.
+# - Tier 1 NEVER touches `kg-memory-worker` or `kg-memory-dream`; those two rules
+#   are migrated explicitly via `--apply-g4` (after validating `bin/kg-go memory worker|dream`).
 # - Preserves original pre-cutover backups once in:
 #     <repo>/.kg/backups/pre-go-cutover-20261224/
 # - Uses atomic temp-file replacement and validates JSON / TOML / plist syntax before commit.
 #
 # Usage:
 #   scripts/cutover-go.sh --status
-#   scripts/cutover-go.sh --dry-run [--apply-tier1] [--apply-tier2] [--apply-tier3]
+#   scripts/cutover-go.sh --dry-run [--apply-tier1] [--apply-tier2] [--apply-tier3] [--apply-g4]
 #   scripts/cutover-go.sh --apply-tier1
 #   scripts/cutover-go.sh --apply-tier2
 #   scripts/cutover-go.sh --apply-tier3 [--legacy-upstream http://127.0.0.1:8766]
+#   scripts/cutover-go.sh --apply-g4
 #   scripts/cutover-go.sh --rollback
 
 set -euo pipefail
@@ -34,6 +37,7 @@ DRY_RUN=0
 TIER1=0
 TIER2=0
 TIER3=0
+G4=0
 LEGACY_UPSTREAM=""
 
 usage() {
@@ -41,10 +45,11 @@ usage() {
 Usage: scripts/cutover-go.sh [OPTIONS]
 
 Actions:
-  --status                       Show current Python vs Go wiring across Tiers 1–3
-  --apply-tier1                  Switch 10/12 agent-autoloop rules + Claude/Codex SessionStart hooks
-  --apply-tier2                  Switch Claude/Antigravity/Codex MCP server binaries (`kg` & `kg-memory`)
-  --apply-tier3                  Switch ~/Library/LaunchAgents/kg-web.plist (prints kickstart command; does NOT auto-restart unless --reload)
+  --status                       Show current Python vs Go wiring across Tiers 1–3 and Phase G4
+  --apply-tier1                  Switch 10/12 agent-autoloop rules + Claude/Codex/AGY SessionStart hooks
+  --apply-tier2                  Switch Claude/Antigravity (both ~/.gemini/antigravity and ~/.gemini/config)/Codex MCP binaries (`kg` & `kg-memory`)
+  --apply-tier3                  Switch ~/Library/LaunchAgents/kg-web.plist (prints kickstart command; does NOT auto-restart)
+  --apply-g4                     Switch final 2 agent-autoloop rules (`kg-memory-worker`, `kg-memory-dream`) once Phase G4 lands
   --rollback                     Restore all backed-up files from .kg/backups/pre-go-cutover-20261224/
 
 Modifiers:
@@ -77,6 +82,11 @@ while [[ $# -gt 0 ]]; do
     --apply-tier3)
       MODE="apply"
       TIER3=1
+      shift
+      ;;
+    --apply-g4)
+      MODE="apply"
+      G4=1
       shift
       ;;
     --dry-run)
@@ -118,9 +128,16 @@ if [[ "${MODE}" == "apply" && "${DRY_RUN}" -eq 0 ]]; then
     echo "[cutover-go] ERROR: Go binary missing or not executable: ${GO_BIN}" >&2
     exit 1
   fi
+  if [[ "${G4}" -eq 1 ]]; then
+    MEM_HELP="$("${GO_BIN}" memory --help 2>&1 || true)"
+    if ! printf '%s\n' "${MEM_HELP}" | grep -Eq '^[[:space:]]+worker[[:space:]]' || ! printf '%s\n' "${MEM_HELP}" | grep -Eq '^[[:space:]]+dream[[:space:]]'; then
+      echo "[cutover-go] ERROR: ${GO_BIN} does not expose Phase G4 'memory worker' & 'memory dream' subcommands yet; rebuild bin/kg-go first." >&2
+      exit 1
+    fi
+  fi
 fi
 
-python3 - "${MODE}" "${DRY_RUN}" "${TIER1}" "${TIER2}" "${TIER3}" "${LEGACY_UPSTREAM}" "${REPO_ROOT}" "${GO_BIN}" "${PY_BIN}" "${PY_PROMPT_HINTS_CMD}" "${BACKUP_DIR}" <<'PY'
+python3 - "${MODE}" "${DRY_RUN}" "${TIER1}" "${TIER2}" "${TIER3}" "${G4}" "${LEGACY_UPSTREAM}" "${REPO_ROOT}" "${GO_BIN}" "${PY_BIN}" "${PY_PROMPT_HINTS_CMD}" "${BACKUP_DIR}" <<'PY'
 from __future__ import annotations
 
 import json
@@ -138,21 +155,24 @@ dry_run = sys.argv[2] == "1"
 do_t1 = sys.argv[3] == "1"
 do_t2 = sys.argv[4] == "1"
 do_t3 = sys.argv[5] == "1"
-legacy_upstream = sys.argv[6].strip()
-repo_root = Path(sys.argv[7])
-go_bin = sys.argv[8]
-py_bin = sys.argv[9]
-py_prompt_hints_cmd = sys.argv[10]
-backup_dir = Path(sys.argv[11])
+do_g4 = sys.argv[6] == "1"
+legacy_upstream = sys.argv[7].strip()
+repo_root = Path(sys.argv[8])
+go_bin = sys.argv[9]
+py_bin = sys.argv[10]
+py_prompt_hints_cmd = sys.argv[11]
+backup_dir = Path(sys.argv[12])
 
 HOME = Path.home()
 
 AUTOLOOP_RULES = HOME / ".agent-autoloop" / "rules.json"
 CLAUDE_SETTINGS = HOME / ".claude" / "settings.json"
 CODEX_HOOKS = HOME / ".codex" / "hooks.json"
+AGY_CONFIG_HOOKS = HOME / ".gemini" / "config" / "hooks.json"
 
 CLAUDE_JSON = HOME / ".claude.json"
 AGY_MCP_CONFIG = HOME / ".gemini" / "antigravity" / "mcp_config.json"
+AGY_CONFIG_MCP_CONFIG = HOME / ".gemini" / "config" / "mcp_config.json"
 CODEX_CONFIG = HOME / ".codex" / "config.toml"
 
 KG_WEB_PLIST = HOME / "Library" / "LaunchAgents" / "kg-web.plist"
@@ -170,14 +190,17 @@ TIER1_AUTOLOOP_AGENTS = {
     "kg-plane-link",
     "kg-plane-remote",
 }
-PROTECTED_PYTHON_AGENTS = {"kg-memory-worker", "kg-memory-dream"}
+# Phase G4: final 2 autoloop memory agents, migrated explicitly via `--apply-g4`.
+G4_AUTOLOOP_AGENTS = {"kg-memory-worker", "kg-memory-dream"}
 
 BACKUP_MANIFEST: dict[str, Path] = {
     "agent-autoloop.rules.json": AUTOLOOP_RULES,
     "claude.settings.json": CLAUDE_SETTINGS,
     "codex.hooks.json": CODEX_HOOKS,
+    "agy.config.hooks.json": AGY_CONFIG_HOOKS,
     "claude.json": CLAUDE_JSON,
     "agy.mcp_config.json": AGY_MCP_CONFIG,
+    "agy.config.mcp_config.json": AGY_CONFIG_MCP_CONFIG,
     "codex.config.toml": CODEX_CONFIG,
     "kg-web.plist": KG_WEB_PLIST,
 }
@@ -225,28 +248,51 @@ def classify_bin(val: str) -> str:
     return f"OTHER({val})"
 
 
+def iter_agy_session_start_hooks(data: dict) -> list[dict]:
+    """Return mutable hook dicts under AGY `~/.gemini/config/hooks.json` SessionStart entries."""
+    out: list[dict] = []
+    # Standard Orca/AGY layout: {"kg-session-start": {"SessionStart": [{"type":"command","command":"..."}]}}
+    # Also tolerate nested {"matcher": ..., "hooks": [{"command": "..."}]} or top-level "hooks".
+    for group_key, group_val in data.items():
+        if not isinstance(group_val, dict):
+            continue
+        if group_key not in ("kg-session-start", "hooks") and "SessionStart" not in group_val:
+            continue
+        ss = group_val.get("SessionStart")
+        if not isinstance(ss, list):
+            continue
+        for entry in ss:
+            if not isinstance(entry, dict):
+                continue
+            if "command" in entry:
+                out.append(entry)
+            nested = entry.get("hooks")
+            if isinstance(nested, list):
+                for h in nested:
+                    if isinstance(h, dict) and "command" in h:
+                        out.append(h)
+    return out
+
+
 def print_status() -> None:
     print(f"=== Go Cutover Status (repo={repo_root}) ===")
     print(f"  Go binary : {go_bin} ({'EXECUTABLE' if os.access(go_bin, os.X_OK) else 'MISSING'})")
     print(f"  Backup dir: {backup_dir} ({'EXISTS' if backup_dir.exists() else 'not created yet'})")
 
     print("\n[Tier 1] agent-autoloop rules & SessionStart hooks")
+    autoloop_agents: dict = {}
     if AUTOLOOP_RULES.is_file():
         data = json.loads(AUTOLOOP_RULES.read_text(encoding="utf-8"))
-        agents = data.get("agents", {})
+        autoloop_agents = data.get("agents", {})
         go_cnt = py_cnt = 0
         for name in sorted(TIER1_AUTOLOOP_AGENTS):
-            cmd = (agents.get(name) or {}).get("command") or []
+            cmd = (autoloop_agents.get(name) or {}).get("command") or []
             st = classify_bin(str(cmd[0])) if cmd else "MISSING"
             if st == "GO":
                 go_cnt += 1
             elif st == "PYTHON":
                 py_cnt += 1
             print(f"  autoloop/{name:20s}: {st}")
-        for name in sorted(PROTECTED_PYTHON_AGENTS):
-            cmd = (agents.get(name) or {}).get("command") or []
-            st = classify_bin(str(cmd[0])) if cmd else "MISSING"
-            print(f"  autoloop/{name:20s}: {st} (pinned Python until Phase G4)")
         print(f"  -> Tier 1 autoloop summary: {go_cnt}/10 GO, {py_cnt}/10 PYTHON")
     else:
         print(f"  MISSING: {AUTOLOOP_RULES}")
@@ -280,11 +326,22 @@ def print_status() -> None:
                 if "mcp brief" in c:
                     found.append(classify_bin(c))
         print(f"  codex  SessionStart brief      : {', '.join(found) or 'NOT FOUND'}")
+    if AGY_CONFIG_HOOKS.is_file():
+        data = json.loads(AGY_CONFIG_HOOKS.read_text(encoding="utf-8"))
+        found = []
+        for h in iter_agy_session_start_hooks(data):
+            c = str(h.get("command", ""))
+            if "mcp brief" in c:
+                found.append(classify_bin(c))
+        print(f"  agy    SessionStart brief      : {', '.join(found) or 'NOT FOUND'}")
+    else:
+        print(f"  agy    SessionStart brief      : MISSING ({AGY_CONFIG_HOOKS})")
 
     print("\n[Tier 2] Dual-profile MCP servers (next session)")
     for label, path, keys in (
         ("claude.json", CLAUDE_JSON, ("kg", "kg-memory")),
-        ("agy mcp_config.json", AGY_MCP_CONFIG, ("kg", "kg-memory")),
+        ("agy antigravity mcp", AGY_MCP_CONFIG, ("kg", "kg-memory")),
+        ("agy config mcp", AGY_CONFIG_MCP_CONFIG, ("kg", "kg-memory")),
     ):
         if not path.is_file():
             print(f"  {label:24s}: MISSING")
@@ -311,32 +368,54 @@ def print_status() -> None:
     else:
         print(f"  kg-web.plist                   : MISSING")
 
+    print("\n[Phase G4] agent-autoloop memory rules (`--apply-g4`)")
+    if AUTOLOOP_RULES.is_file():
+        g4_go = g4_py = 0
+        for name in sorted(G4_AUTOLOOP_AGENTS):
+            cmd = (autoloop_agents.get(name) or {}).get("command") or []
+            st = classify_bin(str(cmd[0])) if cmd else "MISSING"
+            if st == "GO":
+                g4_go += 1
+            elif st == "PYTHON":
+                g4_py += 1
+            note = " (cut over)" if st == "GO" else " (pending --apply-g4)"
+            print(f"  autoloop/{name:20s}: {st}{note}")
+        print(f"  -> Phase G4 autoloop summary: {g4_go}/2 GO, {g4_py}/2 PYTHON")
+    else:
+        print(f"  MISSING: {AUTOLOOP_RULES}")
+
+
+def _update_autoloop_agents(target_agents: set[str]) -> None:
+    if not AUTOLOOP_RULES.is_file():
+        print(f"  [missing] {AUTOLOOP_RULES}")
+        return
+    data = json.loads(AUTOLOOP_RULES.read_text(encoding="utf-8"))
+    agents = data.get("agents", {})
+    changed = []
+    for name in sorted(target_agents):
+        spec = agents.get(name)
+        if not isinstance(spec, dict):
+            continue
+        cmd = spec.get("command")
+        if isinstance(cmd, list) and cmd and str(cmd[0]) == "{cwd}/.venv/bin/kg":
+            cmd[0] = "{cwd}/bin/kg-go"
+            changed.append(name)
+    if changed:
+        raw = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        json.loads(raw.decode("utf-8"))  # validate
+        if dry_run:
+            print(f"  [dry-run] {AUTOLOOP_RULES}: would update {len(changed)} agents: {', '.join(changed)}")
+        else:
+            bpath = ensure_backup(AUTOLOOP_RULES)
+            atomic_write_bytes(AUTOLOOP_RULES, raw)
+            print(f"  [updated] {AUTOLOOP_RULES} ({len(changed)} agents -> bin/kg-go; backup={bpath})")
+    else:
+        print(f"  [unchanged] {AUTOLOOP_RULES}")
+
 
 def apply_tier1() -> None:
-    print("=== Applying Tier 1 (10/12 autoloop rules + SessionStart hooks) ===")
-    if AUTOLOOP_RULES.is_file():
-        data = json.loads(AUTOLOOP_RULES.read_text(encoding="utf-8"))
-        agents = data.get("agents", {})
-        changed = []
-        for name in sorted(TIER1_AUTOLOOP_AGENTS):
-            spec = agents.get(name)
-            if not isinstance(spec, dict):
-                continue
-            cmd = spec.get("command")
-            if isinstance(cmd, list) and cmd and str(cmd[0]) == "{cwd}/.venv/bin/kg":
-                cmd[0] = "{cwd}/bin/kg-go"
-                changed.append(name)
-        if changed:
-            raw = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-            json.loads(raw.decode("utf-8"))  # validate
-            if dry_run:
-                print(f"  [dry-run] {AUTOLOOP_RULES}: would update {len(changed)} agents: {', '.join(changed)}")
-            else:
-                bpath = ensure_backup(AUTOLOOP_RULES)
-                atomic_write_bytes(AUTOLOOP_RULES, raw)
-                print(f"  [updated] {AUTOLOOP_RULES} ({len(changed)} agents -> bin/kg-go; backup={bpath})")
-        else:
-            print(f"  [unchanged] {AUTOLOOP_RULES}")
+    print("=== Applying Tier 1 (10/12 autoloop rules + Claude/Codex/AGY SessionStart hooks) ===")
+    _update_autoloop_agents(TIER1_AUTOLOOP_AGENTS)
 
     for path in (CLAUDE_SETTINGS, CODEX_HOOKS):
         if not path.is_file():
@@ -371,10 +450,30 @@ def apply_tier1() -> None:
         else:
             print(f"  [unchanged] {path}")
 
+    if AGY_CONFIG_HOOKS.is_file():
+        data = json.loads(AGY_CONFIG_HOOKS.read_text(encoding="utf-8"))
+        hits = 0
+        for h in iter_agy_session_start_hooks(data):
+            c = str(h.get("command", ""))
+            if "mcp brief" in c and py_bin in c:
+                h["command"] = c.replace(py_bin, go_bin)
+                hits += 1
+        if hits:
+            raw = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            json.loads(raw.decode("utf-8"))  # validate
+            if dry_run:
+                print(f"  [dry-run] {AGY_CONFIG_HOOKS}: would update {hits} hook(s)")
+            else:
+                bpath = ensure_backup(AGY_CONFIG_HOOKS)
+                atomic_write_bytes(AGY_CONFIG_HOOKS, raw)
+                print(f"  [updated] {AGY_CONFIG_HOOKS} ({hits} hook(s) -> bin/kg-go; backup={bpath})")
+        else:
+            print(f"  [unchanged] {AGY_CONFIG_HOOKS}")
+
 
 def apply_tier2() -> None:
     print("=== Applying Tier 2 (Claude / Antigravity / Codex MCP servers) ===")
-    for path in (CLAUDE_JSON, AGY_MCP_CONFIG):
+    for path in (CLAUDE_JSON, AGY_MCP_CONFIG, AGY_CONFIG_MCP_CONFIG):
         if not path.is_file():
             continue
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -462,6 +561,11 @@ def apply_tier3() -> None:
         print(f"  [unchanged] {KG_WEB_PLIST}")
 
 
+def apply_g4() -> None:
+    print("=== Applying Phase G4 (kg-memory-worker & kg-memory-dream autoloop rules) ===")
+    _update_autoloop_agents(G4_AUTOLOOP_AGENTS)
+
+
 def do_rollback() -> None:
     print(f"=== Rolling back from {backup_dir} ===")
     if not backup_dir.is_dir():
@@ -493,6 +597,8 @@ elif mode == "apply":
         apply_tier2()
     if do_t3:
         apply_tier3()
+    if do_g4:
+        apply_g4()
     if not dry_run:
         print("")
         print_status()

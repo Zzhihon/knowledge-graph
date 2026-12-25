@@ -36,11 +36,33 @@ var (
 		"info": {}, "warning": {}, "critical": {},
 	}
 	coalesceStatusSet = map[string]struct{}{
-		"up": {}, "asleep": {},
+		"up": {}, "asleep": {}, "unknown": {}, "degraded": {},
 	}
+	coalesceDiscreteUnits = map[string]struct{}{
+		"turns": {}, "sessions": {},
+	}
+	// Volatile non-state telemetry keys ignored for steady-state coalescing equivalence.
+	// The latest full detail payload is always written to the sliding heartbeat tip.
 	coalesceIgnoreDetailKeys = map[string]struct{}{
-		"started": {},
+		"latency_ms":      {},
+		"elapsed_ms":      {},
+		"elapsed":         {},
+		"rss":             {},
+		"cpu":             {},
+		"uptime":          {},
+		"checked_at":      {},
+		"ts":              {},
+		"heartbeat_age_s": {},
 	}
+	coalesceIgnoreHealthKeys = map[string]struct{}{
+		"ms":         {},
+		"latency_ms": {},
+		"elapsed_ms": {},
+		"elapsed":    {},
+		"checked_at": {},
+		"ts":         {},
+	}
+	coalesceStartedJitterS = 2.0
 )
 
 var migrations = []string{
@@ -651,14 +673,84 @@ type coalesceSig struct {
 	value string
 }
 
+func isExplicitAlertFalse(detail map[string]any) bool {
+	if detail == nil {
+		return false
+	}
+	v, ok := detail["alert"]
+	if !ok {
+		return false
+	}
+	b, ok := v.(bool)
+	return ok && !b
+}
+
+// keepRunsInCoalesceSig returns true only for alerting keepalive services where
+// launchd `runs` increments are consumed by the `service.flapping` rule.
+// Scheduled/ondemand cron jobs and non-alerting services increment `runs` on
+// normal ticks and ignore it for steady-state coalescing.
+func keepRunsInCoalesceSig(detail map[string]any) bool {
+	if detail == nil || isExplicitAlertFalse(detail) {
+		return false
+	}
+	return asStr(detail["mode"]) == "keepalive"
+}
+
+func isHeartbeatAgeSignal(status string, unit *string, detail map[string]any) bool {
+	if status != "up" || unit == nil || *unit != "s" || detail == nil {
+		return false
+	}
+	_, ok := detail["heartbeat_age_s"]
+	return ok
+}
+
+func startedEquivalent(a, b any) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	fa, okA := asFloat(a)
+	fb, okB := asFloat(b)
+	if okA && okB {
+		diff := fa - fb
+		if diff < 0 {
+			diff = -diff
+		}
+		return diff <= coalesceStartedJitterS
+	}
+	return fmt.Sprintf("%T:%v", a, a) == fmt.Sprintf("%T:%v", b, b)
+}
+
 func makeCoalesceSignature(detail map[string]any) (coalesceSig, error) {
 	if detail == nil {
 		return coalesceSig{valid: false}, nil
 	}
+	keepRuns := keepRunsInCoalesceSig(detail)
 	filtered := make(map[string]any, len(detail))
 	for k, v := range detail {
+		if k == "started" {
+			continue
+		}
 		if _, ignore := coalesceIgnoreDetailKeys[k]; ignore {
 			continue
+		}
+		if k == "runs" && !keepRuns {
+			continue
+		}
+		if k == "health" {
+			if hm, ok := v.(map[string]any); ok {
+				hFiltered := make(map[string]any, len(hm))
+				for hk, hv := range hm {
+					if _, ignore := coalesceIgnoreHealthKeys[hk]; ignore {
+						continue
+					}
+					hFiltered[hk] = hv
+				}
+				filtered[k] = hFiltered
+				continue
+			}
 		}
 		filtered[k] = v
 	}
@@ -669,9 +761,85 @@ func makeCoalesceSignature(detail map[string]any) (coalesceSig, error) {
 	return coalesceSig{valid: true, value: string(raw)}, nil
 }
 
+func hasProcessIdentity(detail map[string]any) bool {
+	if detail == nil {
+		return false
+	}
+	if pid, ok := detail["pid"]; ok && pid != nil {
+		return true
+	}
+	switch pids := detail["pids"].(type) {
+	case []any:
+		return len(pids) > 0
+	case []int:
+		return len(pids) > 0
+	}
+	return false
+}
+
+// detailsEquivalent reports whether two signal detail payloads represent the same
+// steady state, ignoring volatile telemetry fields and tolerating +-2s `started` jitter
+// (or ignoring derived `started` skew completely when an unchanged `pid`/`pids` already
+// identifies the running process across macOS sleep/wake or static `ps` snapshots).
+func detailsEquivalent(a, b map[string]any) (bool, error) {
+	if a == nil && b == nil {
+		return true, nil
+	}
+	if a == nil || b == nil {
+		return false, nil
+	}
+	if !(hasProcessIdentity(a) && hasProcessIdentity(b)) && !startedEquivalent(a["started"], b["started"]) {
+		return false, nil
+	}
+	sigA, err := makeCoalesceSignature(a)
+	if err != nil {
+		return false, err
+	}
+	sigB, err := makeCoalesceSignature(b)
+	if err != nil {
+		return false, err
+	}
+	return sigA == sigB, nil
+}
+
 func canCoalesceSignal(sig Signal) bool {
-	_, ok := coalesceStatusSet[sig.Status]
-	return sig.Samples == 0 && ok && sig.Value == nil && sig.Unit == nil
+	if sig.Samples != 0 {
+		return false
+	}
+	_, statusOK := coalesceStatusSet[sig.Status]
+	if !statusOK && !(sig.Status == "down" && isExplicitAlertFalse(sig.Detail)) {
+		return false
+	}
+	if sig.Value == nil && sig.Unit == nil {
+		return true
+	}
+	if sig.Value != nil && sig.Unit != nil {
+		if _, ok := coalesceDiscreteUnits[*sig.Unit]; ok {
+			return true
+		}
+		if isHeartbeatAgeSignal(sig.Status, sig.Unit, sig.Detail) {
+			return true
+		}
+	}
+	return false
+}
+
+func valuesCoalesceEquivalent(sig Signal, tip, anchor tailRow, tipDetail, anchorDetail map[string]any) bool {
+	if sig.Value == nil && sig.Unit == nil {
+		return !tip.value.Valid && !anchor.value.Valid && !tip.unit.Valid && !anchor.unit.Valid
+	}
+	if sig.Value == nil || sig.Unit == nil || !tip.unit.Valid || !anchor.unit.Valid {
+		return false
+	}
+	if tip.unit.String != *sig.Unit || anchor.unit.String != *sig.Unit {
+		return false
+	}
+	if isHeartbeatAgeSignal(sig.Status, sig.Unit, sig.Detail) {
+		_, tipHasHB := tipDetail["heartbeat_age_s"]
+		_, anchorHasHB := anchorDetail["heartbeat_age_s"]
+		return tip.value.Valid && anchor.value.Valid && tipHasHB && anchorHasHB
+	}
+	return tip.value.Valid && anchor.value.Valid && tip.value.Float64 == *sig.Value && anchor.value.Float64 == *sig.Value
 }
 
 type tailRow struct {
@@ -684,13 +852,18 @@ type tailRow struct {
 	samples int
 }
 
-// AppendSignals appends signals with optional Wave 1 hourly-bucket change-point
+// AppendSignals appends signals with optional hourly-bucket change-point
 // coalescing and exact sample-weight preservation.
 //
-// Within a single hour bucket, the first steady `up`/`asleep` reading stays as
-// the transition anchor (`samples = 0`) and the second reading acts as a sliding
-// heartbeat tip whose `ts` advances in place while `samples` increments by 1 per
-// absorbed poll (skipping `compact()` rollups that carry `"statuses"` in detail).
+// Within a single hour bucket, the first reading of a steady run stays as the
+// transition anchor (`samples = 0`) and the second reading acts as a sliding
+// heartbeat tip whose `ts`, `value`, and `detail` advance in place while
+// `samples` increments by 1 per absorbed poll (skipping `compact()` rollups
+// that carry `"statuses"` in detail). Coalescing covers steady `up`/`asleep`/
+// `unknown`/`degraded` states and explicitly non-alerting `down` states,
+// discrete count gauges (`turns`/`sessions`) when unchanged, and `up`
+// `heartbeat_age_s` (`unit="s"`), while keeping `unit="ms"` latency charts,
+// alerting `down`, and alerting `keepalive` `runs` increments uncoalesced.
 func (s *Store) AppendSignals(ctx context.Context, signals []Signal, coalesce bool) (int, error) {
 	if len(signals) == 0 {
 		return 0, nil
@@ -787,11 +960,7 @@ func tryCoalesceSignal(ctx context.Context, conn *sql.Conn, sig Signal, rawDetai
 	}
 	if anchor.samples != 0 ||
 		tip.status != sig.Status ||
-		anchor.status != sig.Status ||
-		tip.value.Valid ||
-		anchor.value.Valid ||
-		tip.unit.Valid ||
-		anchor.unit.Valid {
+		anchor.status != sig.Status {
 		return false, nil
 	}
 	if hourIndex(anchor.ts) != hourIndex(tip.ts) || hourIndex(tip.ts) != hourIndex(sig.TS) {
@@ -801,23 +970,26 @@ func tryCoalesceSignal(ctx context.Context, conn *sql.Conn, sig Signal, rawDetai
 		return false, nil
 	}
 
-	curSig, err := makeCoalesceSignature(sig.Detail)
-	if err != nil {
-		return false, err
-	}
-	tipSig, err := makeCoalesceSignature(tipDetail)
-	if err != nil {
-		return false, err
-	}
 	anchorDetail, err := unmarshalJSONMap(anchor.detail)
 	if err != nil {
 		return false, err
 	}
-	anchorSig, err := makeCoalesceSignature(anchorDetail)
+	if !valuesCoalesceEquivalent(sig, tip, anchor, tipDetail, anchorDetail) {
+		return false, nil
+	}
+
+	tipEq, err := detailsEquivalent(tipDetail, sig.Detail)
 	if err != nil {
 		return false, err
 	}
-	if tipSig != curSig || anchorSig != curSig {
+	if !tipEq {
+		return false, nil
+	}
+	anchorEq, err := detailsEquivalent(anchorDetail, sig.Detail)
+	if err != nil {
+		return false, err
+	}
+	if !anchorEq {
 		return false, nil
 	}
 
@@ -827,10 +999,14 @@ func tryCoalesceSignal(ctx context.Context, conn *sql.Conn, sig Signal, rawDetai
 	}
 	nextSamples++
 
+	var val any
+	if sig.Value != nil {
+		val = *sig.Value
+	}
 	_, err = conn.ExecContext(
 		ctx,
-		"UPDATE signal SET ts = ?, detail = ?, samples = ? WHERE rowid = ?",
-		sig.TS, rawDetail, nextSamples, tip.rowid,
+		"UPDATE signal SET ts = ?, value = ?, detail = ?, samples = ? WHERE rowid = ?",
+		sig.TS, val, rawDetail, nextSamples, tip.rowid,
 	)
 	if err != nil {
 		return false, err
@@ -1391,6 +1567,9 @@ func asFloat(v any) (float64, bool) {
 		return float64(x), true
 	case int64:
 		return float64(x), true
+	case json.Number:
+		f, err := x.Float64()
+		return f, err == nil
 	default:
 		return 0, false
 	}

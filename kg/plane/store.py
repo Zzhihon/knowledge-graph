@@ -41,10 +41,33 @@ DAY = 86400
 
 # Worst first: breaks ties when an hour's rollup has as many of one status as another.
 _WORST_FIRST = ("down", "degraded", "unknown", "asleep", "up")
-# Steady quiescent statuses eligible for change-point coalescing when value/unit are absent.
-_COALESCE_STATUSES = frozenset({"up", "asleep"})
-# Volatile fields derived from `now - ps_etime` that jitter by +-1s without any real state change.
-_COALESCE_IGNORE_DETAIL_KEYS = frozenset({"started"})
+# Steady statuses eligible for change-point coalescing from row 3+ in an hour bucket
+# (row 1 anchor and row 2 tip are always distinct rows, preserving all window=2 rules).
+_COALESCE_STATUSES = frozenset({"up", "asleep", "unknown", "degraded"})
+# Discrete count gauge units that coalesce losslessly when value and unit stay identical.
+_COALESCE_DISCRETE_UNITS = frozenset({"turns", "sessions"})
+# Volatile non-state telemetry keys ignored for steady-state coalescing equivalence
+# (the latest full detail payload is always written to the sliding heartbeat tip).
+_COALESCE_IGNORE_DETAIL_KEYS = frozenset({
+    "latency_ms",
+    "elapsed_ms",
+    "elapsed",
+    "rss",
+    "cpu",
+    "uptime",
+    "checked_at",
+    "ts",
+    "heartbeat_age_s",
+})
+_COALESCE_IGNORE_HEALTH_KEYS = frozenset({
+    "ms",
+    "latency_ms",
+    "elapsed_ms",
+    "elapsed",
+    "checked_at",
+    "ts",
+})
+_COALESCE_STARTED_JITTER_S = 2.0
 
 _MIGRATIONS: tuple[str, ...] = (
     f"""
@@ -319,20 +342,131 @@ def list_resources(conn: sqlite3.Connection, *, kind: str | None = None, source:
 # ── signals ──
 
 
+def _is_explicit_alert_false(detail: dict[str, Any] | None) -> bool:
+    return isinstance(detail, dict) and detail.get("alert") is False
+
+
+def _keep_runs_in_coalesce_sig(detail: dict[str, Any] | None) -> bool:
+    """Keep `runs` significant only for alerting keepalive services (`service.flapping`).
+
+    Scheduled/ondemand cron jobs and non-alerting services increment `runs` on normal ticks,
+    so ignoring `runs` there prevents steady-state DB bloat without impairing flapping rules.
+    """
+    return (
+        isinstance(detail, dict)
+        and not _is_explicit_alert_false(detail)
+        and detail.get("mode") == "keepalive"
+    )
+
+
+def _is_heartbeat_age_signal(status: str, unit: str | None, detail: dict[str, Any] | None) -> bool:
+    return (
+        status == "up"
+        and unit == "s"
+        and isinstance(detail, dict)
+        and "heartbeat_age_s" in detail
+    )
+
+
+def _started_equivalent(a: Any, b: Any) -> bool:
+    if a is None and b is None:
+        return True
+    if a is None or b is None:
+        return False
+    a_num = isinstance(a, (int, float)) and not isinstance(a, bool)
+    b_num = isinstance(b, (int, float)) and not isinstance(b, bool)
+    if a_num and b_num:
+        return abs(float(a) - float(b)) <= _COALESCE_STARTED_JITTER_S
+    return bool(type(a) is type(b) and a == b)
+
+
 def _coalesce_signature(detail: dict[str, Any] | None) -> str | None:
     if detail is None:
         return None
-    normalized = {k: v for k, v in detail.items() if k not in _COALESCE_IGNORE_DETAIL_KEYS}
+    keep_runs = _keep_runs_in_coalesce_sig(detail)
+    normalized: dict[str, Any] = {}
+    for k, v in detail.items():
+        if k == "started" or k in _COALESCE_IGNORE_DETAIL_KEYS:
+            continue
+        if k == "runs" and not keep_runs:
+            continue
+        if k == "health" and isinstance(v, dict):
+            normalized[k] = {
+                hk: hv for hk, hv in v.items() if hk not in _COALESCE_IGNORE_HEALTH_KEYS
+            }
+        else:
+            normalized[k] = v
     return _dumps(normalized)
 
 
+def _has_process_identity(detail: dict[str, Any] | None) -> bool:
+    if not isinstance(detail, dict):
+        return False
+    if detail.get("pid") is not None:
+        return True
+    pids = detail.get("pids")
+    return isinstance(pids, list) and len(pids) > 0
+
+
+def _details_equivalent(a: dict[str, Any] | None, b: dict[str, Any] | None) -> bool:
+    """Return True when two signal detail payloads represent the same steady state."""
+    if a is None and b is None:
+        return True
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return bool(a == b)
+    if not (_has_process_identity(a) and _has_process_identity(b)) and not _started_equivalent(
+        a.get("started"), b.get("started")
+    ):
+        return False
+    return _coalesce_signature(a) == _coalesce_signature(b)
+
+
 def _can_coalesce_signal(s: Signal) -> bool:
-    return (
-        s.samples == 0
-        and s.status in _COALESCE_STATUSES
-        and s.value is None
-        and s.unit is None
+    if s.samples != 0:
+        return False
+    status_ok = s.status in _COALESCE_STATUSES or (
+        s.status == "down" and _is_explicit_alert_false(s.detail)
     )
+    if not status_ok:
+        return False
+    if s.value is None and s.unit is None:
+        return True
+    return (
+        s.value is not None
+        and s.unit is not None
+        and (
+            s.unit in _COALESCE_DISCRETE_UNITS
+            or _is_heartbeat_age_signal(s.status, s.unit, s.detail)
+        )
+    )
+
+
+def _values_coalesce_equivalent(
+    s: Signal,
+    tip: sqlite3.Row,
+    anchor: sqlite3.Row,
+    tip_detail: Any,
+    anchor_detail: Any,
+) -> bool:
+    if s.value is None and s.unit is None:
+        return (
+            tip["value"] is None
+            and anchor["value"] is None
+            and tip["unit"] is None
+            and anchor["unit"] is None
+        )
+    if s.value is None or s.unit is None or tip["unit"] != s.unit or anchor["unit"] != s.unit:
+        return False
+    if _is_heartbeat_age_signal(s.status, s.unit, s.detail):
+        return (
+            tip["value"] is not None
+            and anchor["value"] is not None
+            and isinstance(tip_detail, dict)
+            and "heartbeat_age_s" in tip_detail
+            and isinstance(anchor_detail, dict)
+            and "heartbeat_age_s" in anchor_detail
+        )
+    return bool(tip["value"] == s.value and anchor["value"] == s.value)
 
 
 def append_signals(
@@ -341,16 +475,18 @@ def append_signals(
     *,
     coalesce: bool = True,
 ) -> int:
-    """Append signals, coalescing identical consecutive steady-state `up`/`asleep` readings.
+    """Append signals, coalescing identical consecutive steady-state readings.
 
     Coalescing is bounded to the same hour bucket: within an hour, the first reading of a steady
     run stays as the transition anchor (`samples = 0`) and the second reading acts as a sliding
-    heartbeat tip whose `ts` advances in-place while `samples` counts how many raw readings the
-    tip represents. This preserves exact poll counts for `availability()` and `compact()` hourly
-    rollups while cutting steady 2-minute telemetry by >93%.
+    heartbeat tip whose `ts`, `value`, and `detail` advance in-place while `samples` counts how
+    many raw readings the tip represents. This preserves exact poll counts for `availability()`
+    and `compact()` hourly rollups, preserves all window=2 rules (row 1 and row 2 are always
+    inserted), and ignores volatile telemetry keys (plus +-2s `started` jitter).
 
-    Status transitions, non-quiescent states (`down`/`degraded`/`unknown`), numeric measurements
-    (`value is not None`), and any `detail` change (e.g. `pid` or `runs`) are always inserted as
+    Status transitions, alerting `down` states, continuous numeric latency measurements
+    (`unit == "ms"`), keepalive alerting `runs` increments, and any state-bearing `detail`
+    change (e.g. `pid`, `alert`, `last_exit`, `port_ok`, `loaded`) are always inserted as
     distinct rows.
     """
     count = 0
@@ -368,28 +504,26 @@ def append_signals(
             if len(tail) == 2:
                 tip, anchor = tail[0], tail[1]
                 tip_detail = _loads(tip["detail"])
+                anchor_detail = _loads(anchor["detail"])
                 is_rollup = bool(
                     tip["samples"] and isinstance(tip_detail, dict) and "statuses" in tip_detail
                 )
-                sig = _coalesce_signature(s.detail)
                 if (
                     not is_rollup
                     and anchor["samples"] == 0
                     and tip["status"] == s.status
                     and anchor["status"] == s.status
-                    and tip["value"] is None
-                    and anchor["value"] is None
-                    and tip["unit"] is None
-                    and anchor["unit"] is None
                     and anchor["ts"] // HOUR == tip["ts"] // HOUR == ts // HOUR
                     and anchor["ts"] <= tip["ts"] <= ts
-                    and _coalesce_signature(tip_detail) == sig
-                    and _coalesce_signature(_loads(anchor["detail"])) == sig
+                    and _values_coalesce_equivalent(s, tip, anchor, tip_detail, anchor_detail)
+                    and _details_equivalent(tip_detail, s.detail)
+                    and _details_equivalent(anchor_detail, s.detail)
                 ):
                     next_samples = (int(tip["samples"]) or 1) + 1
                     conn.execute(
-                        "UPDATE signal SET ts = ?, detail = ?, samples = ? WHERE rowid = ?",
-                        (ts, raw_detail, next_samples, tip["rowid"]),
+                        "UPDATE signal SET ts = ?, value = ?, detail = ?, samples = ?"
+                        " WHERE rowid = ?",
+                        (ts, s.value, raw_detail, next_samples, tip["rowid"]),
                     )
                     count += 1
                     continue
