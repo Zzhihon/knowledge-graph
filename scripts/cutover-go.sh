@@ -1,22 +1,24 @@
 #!/usr/bin/env bash
-# Zero-downtime Tier 1–3 & Phase G4 cutover & rollback manager for the Go single binary (`bin/kg-go`).
+# Zero-downtime Tier 1–3, Phase G4, and LaunchAgents cutover & rollback manager for the Go single binary (`bin/kg-go`).
 #
 # Safety guarantees:
-# - Never touches `local.kg-models-bridge.plist`, `com.kg.review-reminder.plist`,
-#   or `com.kg.weekly-radar.plist`.
+# - Never touches `local.kg-models-bridge.plist`.
 # - Tier 1 NEVER touches `kg-memory-worker` or `kg-memory-dream`; those two rules
 #   are migrated explicitly via `--apply-g4` (after validating `bin/kg-go memory worker|dream`).
+# - Scheduled review/radar LaunchAgents (`com.kg.review-reminder.plist`,
+#   `com.kg.weekly-radar.plist`) are migrated explicitly via `--apply-launchagents`.
 # - Preserves original pre-cutover backups once in:
 #     <repo>/.kg/backups/pre-go-cutover-20261224/
 # - Uses atomic temp-file replacement and validates JSON / TOML / plist syntax before commit.
 #
 # Usage:
 #   scripts/cutover-go.sh --status
-#   scripts/cutover-go.sh --dry-run [--apply-tier1] [--apply-tier2] [--apply-tier3] [--apply-g4]
+#   scripts/cutover-go.sh --dry-run [--apply-tier1] [--apply-tier2] [--apply-tier3] [--apply-g4] [--apply-launchagents]
 #   scripts/cutover-go.sh --apply-tier1
 #   scripts/cutover-go.sh --apply-tier2
 #   scripts/cutover-go.sh --apply-tier3 [--legacy-upstream http://127.0.0.1:8766]
 #   scripts/cutover-go.sh --apply-g4
+#   scripts/cutover-go.sh --apply-launchagents
 #   scripts/cutover-go.sh --rollback
 
 set -euo pipefail
@@ -38,6 +40,7 @@ TIER1=0
 TIER2=0
 TIER3=0
 G4=0
+LAUNCHAGENTS=0
 LEGACY_UPSTREAM=""
 
 usage() {
@@ -45,11 +48,12 @@ usage() {
 Usage: scripts/cutover-go.sh [OPTIONS]
 
 Actions:
-  --status                       Show current Python vs Go wiring across Tiers 1–3 and Phase G4
+  --status                       Show current Python vs Go wiring across Tiers 1–3, Phase G4, and LaunchAgents
   --apply-tier1                  Switch 10/12 agent-autoloop rules + Claude/Codex/AGY SessionStart hooks
   --apply-tier2                  Switch Claude/Antigravity (both ~/.gemini/antigravity and ~/.gemini/config)/Codex MCP binaries (`kg` & `kg-memory`)
   --apply-tier3                  Switch ~/Library/LaunchAgents/kg-web.plist (prints kickstart command; does NOT auto-restart)
   --apply-g4                     Switch final 2 agent-autoloop rules (`kg-memory-worker`, `kg-memory-dream`) once Phase G4 lands
+  --apply-launchagents           Switch com.kg.review-reminder.plist (`remind --notify`) & com.kg.weekly-radar.plist (`radar --notify`)
   --rollback                     Restore all backed-up files from .kg/backups/pre-go-cutover-20261224/
 
 Modifiers:
@@ -87,6 +91,11 @@ while [[ $# -gt 0 ]]; do
     --apply-g4)
       MODE="apply"
       G4=1
+      shift
+      ;;
+    --apply-launchagents)
+      MODE="apply"
+      LAUNCHAGENTS=1
       shift
       ;;
     --dry-run)
@@ -135,9 +144,15 @@ if [[ "${MODE}" == "apply" && "${DRY_RUN}" -eq 0 ]]; then
       exit 1
     fi
   fi
+  if [[ "${LAUNCHAGENTS}" -eq 1 ]]; then
+    if ! "${GO_BIN}" remind --help >/dev/null 2>&1 || ! "${GO_BIN}" radar --help >/dev/null 2>&1; then
+      echo "[cutover-go] ERROR: ${GO_BIN} does not expose 'remind' & 'radar' subcommands yet; rebuild bin/kg-go first." >&2
+      exit 1
+    fi
+  fi
 fi
 
-python3 - "${MODE}" "${DRY_RUN}" "${TIER1}" "${TIER2}" "${TIER3}" "${G4}" "${LEGACY_UPSTREAM}" "${REPO_ROOT}" "${GO_BIN}" "${PY_BIN}" "${PY_PROMPT_HINTS_CMD}" "${BACKUP_DIR}" <<'PY'
+python3 - "${MODE}" "${DRY_RUN}" "${TIER1}" "${TIER2}" "${TIER3}" "${G4}" "${LAUNCHAGENTS}" "${LEGACY_UPSTREAM}" "${REPO_ROOT}" "${GO_BIN}" "${PY_BIN}" "${PY_PROMPT_HINTS_CMD}" "${BACKUP_DIR}" <<'PY'
 from __future__ import annotations
 
 import json
@@ -156,12 +171,13 @@ do_t1 = sys.argv[3] == "1"
 do_t2 = sys.argv[4] == "1"
 do_t3 = sys.argv[5] == "1"
 do_g4 = sys.argv[6] == "1"
-legacy_upstream = sys.argv[7].strip()
-repo_root = Path(sys.argv[8])
-go_bin = sys.argv[9]
-py_bin = sys.argv[10]
-py_prompt_hints_cmd = sys.argv[11]
-backup_dir = Path(sys.argv[12])
+do_launchagents = sys.argv[7] == "1"
+legacy_upstream = sys.argv[8].strip()
+repo_root = Path(sys.argv[9])
+go_bin = sys.argv[10]
+py_bin = sys.argv[11]
+py_prompt_hints_cmd = sys.argv[12]
+backup_dir = Path(sys.argv[13])
 
 HOME = Path.home()
 
@@ -176,6 +192,8 @@ AGY_CONFIG_MCP_CONFIG = HOME / ".gemini" / "config" / "mcp_config.json"
 CODEX_CONFIG = HOME / ".codex" / "config.toml"
 
 KG_WEB_PLIST = HOME / "Library" / "LaunchAgents" / "kg-web.plist"
+REVIEW_REMINDER_PLIST = HOME / "Library" / "LaunchAgents" / "com.kg.review-reminder.plist"
+WEEKLY_RADAR_PLIST = HOME / "Library" / "LaunchAgents" / "com.kg.weekly-radar.plist"
 
 # Tier 1: exact 10 autoloop command agents to migrate (NEVER touch kg-memory-worker / kg-memory-dream).
 TIER1_AUTOLOOP_AGENTS = {
@@ -203,6 +221,8 @@ BACKUP_MANIFEST: dict[str, Path] = {
     "agy.config.mcp_config.json": AGY_CONFIG_MCP_CONFIG,
     "codex.config.toml": CODEX_CONFIG,
     "kg-web.plist": KG_WEB_PLIST,
+    "com.kg.review-reminder.plist": REVIEW_REMINDER_PLIST,
+    "com.kg.weekly-radar.plist": WEEKLY_RADAR_PLIST,
 }
 
 
@@ -243,7 +263,13 @@ def atomic_write_bytes(target: Path, content: bytes) -> None:
 def classify_bin(val: str) -> str:
     if "bin/kg-go" in val:
         return "GO"
-    if ".venv/bin/kg" in val or "kg-prompt-hints.py" in val:
+    if (
+        ".venv/bin/kg" in val
+        or ".venv/bin/python" in val
+        or "kg-prompt-hints.py" in val
+        or "review-reminder.py" in val
+        or "weekly-radar.py" in val
+    ):
         return "PYTHON"
     return f"OTHER({val})"
 
@@ -383,6 +409,19 @@ def print_status() -> None:
         print(f"  -> Phase G4 autoloop summary: {g4_go}/2 GO, {g4_py}/2 PYTHON")
     else:
         print(f"  MISSING: {AUTOLOOP_RULES}")
+
+    print("\n[LaunchAgents] scheduled remind & radar plists (`--apply-launchagents`)")
+    for label, path in (
+        ("com.kg.review-reminder.plist", REVIEW_REMINDER_PLIST),
+        ("com.kg.weekly-radar.plist", WEEKLY_RADAR_PLIST),
+    ):
+        if path.is_file():
+            with path.open("rb") as f:
+                pl = plistlib.load(f)
+            args = " ".join(str(x) for x in pl.get("ProgramArguments", []))
+            print(f"  {label:30s}: {classify_bin(args)} ({args})")
+        else:
+            print(f"  {label:30s}: MISSING")
 
 
 def _update_autoloop_agents(target_agents: set[str]) -> None:
@@ -566,6 +605,35 @@ def apply_g4() -> None:
     _update_autoloop_agents(G4_AUTOLOOP_AGENTS)
 
 
+def apply_launchagents() -> None:
+    print("=== Applying LaunchAgents (com.kg.review-reminder & com.kg.weekly-radar) ===")
+    specs = (
+        (REVIEW_REMINDER_PLIST, [go_bin, "remind", "--notify"]),
+        (WEEKLY_RADAR_PLIST, [go_bin, "radar", "--notify"]),
+    )
+    uid = os.getuid()
+    for path, target_args in specs:
+        if not path.is_file():
+            print(f"  [missing] {path}")
+            continue
+        with path.open("rb") as f:
+            pl = plistlib.load(f)
+        current_args = pl.get("ProgramArguments")
+        if current_args == target_args:
+            print(f"  [unchanged] {path}")
+            continue
+        pl["ProgramArguments"] = target_args
+        raw = plistlib.dumps(pl, fmt=plistlib.FMT_XML)
+        plistlib.loads(raw)  # validate plist XML
+        if dry_run:
+            print(f"  [dry-run] {path}: would set ProgramArguments={target_args}")
+        else:
+            bpath = ensure_backup(path)
+            atomic_write_bytes(path, raw)
+            print(f"  [updated] {path} (backup={bpath})")
+            print(f"  [manual reload] launchctl bootout gui/{uid} {path} 2>/dev/null || true; launchctl bootstrap gui/{uid} {path}")
+
+
 def do_rollback() -> None:
     print(f"=== Rolling back from {backup_dir} ===")
     if not backup_dir.is_dir():
@@ -599,6 +667,8 @@ elif mode == "apply":
         apply_tier3()
     if do_g4:
         apply_g4()
+    if do_launchagents:
+        apply_launchagents()
     if not dry_run:
         print("")
         print_status()

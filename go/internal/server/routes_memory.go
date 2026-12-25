@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Zzhihon/knowledge-graph/go/internal/core"
+	memops "github.com/Zzhihon/knowledge-graph/go/internal/memory"
 	"github.com/Zzhihon/knowledge-graph/go/internal/store/memory"
 )
 
@@ -49,7 +50,7 @@ func (s *Server) registerMemoryRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/memory/items/{id}/forget", s.handleMemoryForget)
 	mux.HandleFunc("POST /api/memory/items/{id}/suppress", s.handleMemoryForget)
 	mux.HandleFunc("POST /api/memory/items/{id}/restore", s.handleMemoryRestore)
-	mux.HandleFunc("POST /api/memory/dream/run", s.handleLegacyProxy)
+	mux.HandleFunc("POST /api/memory/dream/run", s.handleMemoryDreamRun)
 }
 
 func tsToISO(ts *int64) any {
@@ -1398,4 +1399,44 @@ func cleanStrPtr(p *string) *string {
 		return nil
 	}
 	return &t
+}
+
+func (s *Server) handleMemoryDreamRun(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Apply         bool  `json:"apply"`
+		Consolidate   *bool `json:"consolidate"`
+		DemoteStale   *bool `json:"demote_stale"`
+		ProposeSkills *bool `json:"propose_skills"`
+		MinCluster    *int  `json:"min_cluster"`
+	}
+	if err := decodeJSONBody(r, &req, 64*1024); err != nil {
+		writeDetailError(w, http.StatusBadRequest, "无效的 JSON 请求体")
+		return
+	}
+	minCluster := 3
+	if req.MinCluster != nil {
+		if *req.MinCluster < 1 || *req.MinCluster > 50 {
+			writeDetailError(w, http.StatusUnprocessableEntity, "min_cluster 必须在 1 到 50 之间")
+			return
+		}
+		minCluster = *req.MinCluster
+	}
+	report, err := memops.RunDream(r.Context(), s.paths.VaultRoot, memops.DreamOptions{
+		DBPath:        s.paths.MemoryDB,
+		DryRun:        !req.Apply,
+		Consolidate:   req.Consolidate,
+		DemoteStale:   req.DemoteStale,
+		ProposeSkills: req.ProposeSkills,
+		MinCluster:    minCluster,
+		Clock:         func() int64 { return s.nowFn().Unix() },
+		Actor:         "web",
+	})
+	if err != nil {
+		writeDetailError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"report": report,
+	})
 }

@@ -60,6 +60,6 @@ func newServeCmd(opts *RootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&host, "host", "127.0.0.1", "Bind host (default 127.0.0.1)")
 	cmd.Flags().IntVar(&port, "port", 8765, "Listen port")
 	cmd.Flags().StringVar(&legacyUpstream, "legacy-upstream", "", "Optional legacy Python API base URL for non-core study/import endpoints")
-	cmd.Flags().StringVar(&staticDir, "static-dir", "", "Override built frontend static directory (default <vault>/agents/static)")
+	cmd.Flags().StringVar(&staticDir, "static-dir", "", "Override built frontend static directory (default <vault>/web/dist, fallback <vault>/agents/static)")
 	return cmd
 }
