@@ -402,3 +402,216 @@ func TestGitEntryHistory(t *testing.T) {
 		t.Fatalf("unexpected change types: %+v", recs)
 	}
 }
+
+func TestRRFTieBreakPreservesBM25FirstInsertionOrder(t *testing.T) {
+	// Reproduce q7 parity case: `iq-sre-...` sorts alphabetically before `ke-20261024-...`,
+	// but `ke-20261024-...` comes from `bm25` at the same rank as `iq-sre-...` in `vector`.
+	// Python `_rrf` iterates `bm25` before `vector` and breaks exact ties by insertion order.
+	lists := map[string][]string{
+		"bm25":   {"ke-20261024-gateway-oom", "z-bm25-second", "shared-entry"},
+		"vector": {"iq-sre-k8s-disk-eviction", "a-vec-second", "shared-entry"},
+	}
+	fused := fuseRRF([]string{"bm25", "vector"}, lists)
+	got := make([]string, len(fused))
+	for i, item := range fused {
+		got[i] = item.entryID
+	}
+	want := []string{
+		"shared-entry",
+		"ke-20261024-gateway-oom",
+		"iq-sre-k8s-disk-eviction",
+		"z-bm25-second",
+		"a-vec-second",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("fuseRRF len = %d, want %d: %v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("fuseRRF[%d] = %q, want %q (full order=%v)", i, got[i], want[i], got)
+		}
+	}
+
+	// End-to-end hybrid Search exact RRF tie-break check:
+	// - `ke-20261024-oom`: BM25 #1 (higher term frequency) + Vector #2 -> RRF = 1/61 + 1/62
+	// - `iq-sre-disk`:     BM25 #2 (lower term frequency)  + Vector #1 -> RRF = 1/62 + 1/61
+	// Both have identical float64 RRF scores; alphabetically `iq-sre-disk < ke-20261024-oom`,
+	// so BM25-first insertion order must rank `ke-20261024-oom` first.
+	dir := t.TempDir()
+	mustWrite := func(rel, content string) {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite("config.yaml", "project:\n  name: RRF Parity\nagent:\n  embedding_dim: 4\n")
+	mustWrite("03-Debug/ke-20261024-oom.md", `---
+id: ke-20261024-oom
+title: Gateway OOM Root Cause
+type: debug
+domain: [k8s]
+status: validated
+---
+
+rrftietoken rrftietoken rrftietoken rrftietoken gateway memory root cause.
+`)
+	mustWrite("03-Debug/iq-sre-disk.md", `---
+id: iq-sre-disk
+title: Disk Eviction Note
+type: debug
+domain: [k8s]
+status: validated
+---
+
+rrftietoken disk eviction note with extra filler words alpha beta gamma delta epsilon zeta eta theta.
+`)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/embed" {
+			http.NotFound(w, r)
+			return
+		}
+		var req embedRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		vecs := make([][]float32, len(req.Texts))
+		for i, txt := range req.Texts {
+			switch {
+			case strings.Contains(txt, "Disk Eviction"):
+				vecs[i] = []float32{1, 0, 0, 0}
+			case strings.Contains(txt, "Gateway OOM"):
+				vecs[i] = []float32{0.6, 0.8, 0, 0}
+			default:
+				// Query vector matches `iq-sre-disk` (#1, cos=1.0) ahead of `ke-20261024-oom` (#2, cos=0.6).
+				vecs[i] = []float32{1, 0, 0, 0}
+			}
+		}
+		_ = json.NewEncoder(w).Encode(encodeTestMatrix(t, vecs))
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+	client := NewModelClient(ModelClientOptions{BaseURL: srv.URL, Cooldown: 60 * time.Second})
+	ix := NewIndexer(dir, client)
+	if _, err := ix.Rebuild(ctx, IndexOptions{Granularity: "entry"}); err != nil {
+		t.Fatalf("Rebuild failed: %v", err)
+	}
+	ro, err := vault.OpenReadOnly(ctx, ix.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+
+	searcher := NewSearcher(dir, ro, client)
+	res, err := searcher.Search(ctx, SearchOptions{Query: "rrftietoken", Mode: "hybrid", TopK: 5})
+	if err != nil {
+		t.Fatalf("hybrid search failed: %v", err)
+	}
+	if len(res.Hits) != 2 {
+		t.Fatalf("expected 2 hybrid hits, got %+v", res.Hits)
+	}
+	if res.Hits[0].Ranks["bm25"] != 1 || res.Hits[0].Ranks["vector"] != 2 ||
+		res.Hits[1].Ranks["bm25"] != 2 || res.Hits[1].Ranks["vector"] != 1 {
+		t.Fatalf("expected mirrored (1,2) vs (2,1) ranks for exact RRF tie, got %+v", res.Hits)
+	}
+	if res.Hits[0].Score != res.Hits[1].Score {
+		t.Fatalf("expected exact tied RRF scores, got %.6f vs %.6f", res.Hits[0].Score, res.Hits[1].Score)
+	}
+	if res.Hits[0].ID != "ke-20261024-oom" || res.Hits[1].ID != "iq-sre-disk" {
+		t.Fatalf("BM25-first RRF tie-break failed: got [%s, %s], want [ke-20261024-oom, iq-sre-disk]",
+			res.Hits[0].ID, res.Hits[1].ID)
+	}
+}
+
+func TestBM25FastPathSkipsVectorBlobLoading(t *testing.T) {
+	vaultRoot := setupTestVault(t)
+	ctx := context.Background()
+
+	var offline atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if offline.Load() {
+			http.Error(w, "offline", http.StatusServiceUnavailable)
+			return
+		}
+		if r.URL.Path != "/embed" {
+			http.NotFound(w, r)
+			return
+		}
+		var req embedRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		vecs := make([][]float32, len(req.Texts))
+		for i, txt := range req.Texts {
+			vecs[i] = makeDeterministicVec(txt)
+		}
+		_ = json.NewEncoder(w).Encode(encodeTestMatrix(t, vecs))
+	}))
+	defer srv.Close()
+
+	client := NewModelClient(ModelClientOptions{BaseURL: srv.URL, Cooldown: 60 * time.Second})
+	ix := NewIndexer(vaultRoot, client)
+	if _, err := ix.Rebuild(ctx, IndexOptions{Granularity: "entry"}); err != nil {
+		t.Fatalf("Rebuild failed: %v", err)
+	}
+
+	// Corrupt stored vector BLOBs in vault.db so any call to LoadChunksWithVectors fails
+	// with a vector decode error; BM25-only and offline hybrid fallback must never touch them.
+	rw, err := vault.Open(ctx, ix.DBPath)
+	if err != nil {
+		t.Fatalf("Open RW vault.db: %v", err)
+	}
+	if _, err := rw.DB().ExecContext(ctx, "UPDATE chunks SET vector = X'01', vector_dim = 4"); err != nil {
+		_ = rw.Close()
+		t.Fatalf("corrupt vector blobs: %v", err)
+	}
+	_ = rw.Close()
+
+	ro, err := vault.OpenReadOnly(ctx, ix.DBPath)
+	if err != nil {
+		t.Fatalf("OpenReadOnly vault.db: %v", err)
+	}
+	defer ro.Close()
+
+	searcher := NewSearcher(vaultRoot, ro, client)
+
+	// 1. `mode == "bm25"` MUST succeed without reading or decoding any vector BLOBs.
+	bmRes, err := searcher.Search(ctx, SearchOptions{
+		Query: "SQLite WAL 并发读写",
+		Mode:  "bm25",
+		TopK:  5,
+	})
+	if err != nil {
+		t.Fatalf("bm25 fast path unexpectedly failed (must skip LoadChunksWithVectors): %v", err)
+	}
+	if len(bmRes.Hits) == 0 || bmRes.Hits[0].ID != "ke-20261201-sqlite-wal" {
+		t.Fatalf("expected ke-20261201-sqlite-wal from bm25 fast path, got %+v", bmRes.Hits)
+	}
+	if bmRes.Hits[0].Domain != "storage" || bmRes.Hits[0].Confidence == nil || *bmRes.Hits[0].Confidence != 0.92 {
+		t.Fatalf("bm25 fast path lost chunk metadata: %+v", bmRes.Hits[0])
+	}
+
+	// 2. `mode == "vector"` with online server MUST hit LoadChunksWithVectors and fail on corrupt blobs
+	// (confirming the trap is non-vacuous).
+	if _, err := searcher.Search(ctx, SearchOptions{
+		Query: "SQLite WAL",
+		Mode:  "vector",
+		TopK:  5,
+	}); err == nil {
+		t.Fatal("expected vector mode to fail when vector BLOBs are corrupted")
+	}
+
+	// 3. `mode == "hybrid"` when model server is offline MUST degrade to BM25 without loading vectors.
+	offline.Store(true)
+	hybRes, err := searcher.Search(ctx, SearchOptions{
+		Query: "Redis 缓存击穿",
+		Mode:  "hybrid",
+		TopK:  5,
+	})
+	if err != nil {
+		t.Fatalf("offline hybrid fallback unexpectedly loaded vector BLOBs: %v", err)
+	}
+	if len(hybRes.Hits) == 0 || hybRes.Hits[0].ID != "ke-20261202-redis-cache" {
+		t.Fatalf("expected redis hit from offline hybrid fallback, got %+v", hybRes.Hits)
+	}
+}

@@ -137,6 +137,169 @@ type rankedChunk struct {
 	score   float64
 }
 
+type entryScore struct {
+	entryID string
+	score   float64
+}
+
+// fuseRRF combines ranked entry ID lists using Reciprocal Rank Fusion in deterministic
+// listOrder (BM25 before vector), preserving first-seen insertion order on exact score ties
+// to match Python kg/retrieval/search.py::_rrf.
+func fuseRRF(listOrder []string, lists map[string][]string) []entryScore {
+	scoreMap := make(map[string]float64)
+	var seenOrder []string
+	for _, name := range listOrder {
+		ranked := lists[name]
+		for idx, eid := range ranked {
+			if _, exists := scoreMap[eid]; !exists {
+				seenOrder = append(seenOrder, eid)
+			}
+			scoreMap[eid] += 1.0 / float64(RRFK+idx+1)
+		}
+	}
+	fused := make([]entryScore, 0, len(seenOrder))
+	for _, eid := range seenOrder {
+		fused = append(fused, entryScore{entryID: eid, score: scoreMap[eid]})
+	}
+	sort.SliceStable(fused, func(i, j int) bool {
+		return fused[i].score > fused[j].score
+	})
+	return fused
+}
+
+func decodeDomainField(raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal([]byte(trimmed), &list); err == nil {
+		return list
+	}
+	var single string
+	if err := json.Unmarshal([]byte(trimmed), &single); err == nil && single != "" {
+		return []string{single}
+	}
+	return []string{trimmed}
+}
+
+// loadChunkRowsByIDs fetches non-vector chunk metadata for the requested chunk IDs
+// so BM25-only and offline-fallback searches avoid reading or decoding vector BLOBs.
+func loadChunkRowsByIDs(ctx context.Context, store *vault.Store, chunkIDs []string) (map[string]chunkRow, error) {
+	out := make(map[string]chunkRow, len(chunkIDs))
+	if len(chunkIDs) == 0 {
+		return out, nil
+	}
+	db := store.DB()
+	for i := 0; i < len(chunkIDs); i += 200 {
+		end := i + 200
+		if end > len(chunkIDs) {
+			end = len(chunkIDs)
+		}
+		batch := chunkIDs[i:end]
+		ph := strings.Repeat("?,", len(batch))
+		ph = ph[:len(ph)-1]
+		args := make([]any, len(batch))
+		for idx, id := range batch {
+			args[idx] = id
+		}
+		rows, err := db.QueryContext(ctx, `
+			SELECT chunk_id, entry_id, path, title, heading, type, domain, status,
+			       confidence, scope, source_date, board_dir, body
+			FROM chunks
+			WHERE chunk_id IN (`+ph+`)
+		`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var (
+				cr        chunkRow
+				rawDomain string
+			)
+			if err := rows.Scan(
+				&cr.chunkID, &cr.entryID, &cr.path, &cr.title, &cr.heading, &cr.typ,
+				&rawDomain, &cr.status, &cr.confidence, &cr.scope, &cr.sourceDate,
+				&cr.boardDir, &cr.body,
+			); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			cr.domain = decodeDomainField(rawDomain)
+			if cr.scope == "" {
+				cr.scope = "personal"
+			}
+			if cr.boardDir == "" {
+				cr.boardDir, _, _ = strings.Cut(cr.path, "/")
+			}
+			cr.kind = "entry"
+			out[cr.chunkID] = cr
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
+// loadArtifactRowsByIDs fetches non-vector artifact metadata for BM25 hits.
+func loadArtifactRowsByIDs(ctx context.Context, store *vault.Store, chunkIDs []string) (map[string]chunkRow, error) {
+	out := make(map[string]chunkRow, len(chunkIDs))
+	if len(chunkIDs) == 0 {
+		return out, nil
+	}
+	db := store.DB()
+	for i := 0; i < len(chunkIDs); i += 200 {
+		end := i + 200
+		if end > len(chunkIDs) {
+			end = len(chunkIDs)
+		}
+		batch := chunkIDs[i:end]
+		ph := strings.Repeat("?,", len(batch))
+		ph = ph[:len(ph)-1]
+		args := make([]any, len(batch))
+		for idx, id := range batch {
+			args[idx] = id
+		}
+		rows, err := db.QueryContext(ctx, `
+			SELECT chunk_id, entry_id, path, title, heading, type,
+			       body, url, project, sensitive
+			FROM artifacts
+			WHERE chunk_id IN (`+ph+`)
+		`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var (
+				cr   chunkRow
+				sens int
+			)
+			if err := rows.Scan(
+				&cr.chunkID, &cr.entryID, &cr.path, &cr.title, &cr.heading, &cr.typ,
+				&cr.body, &cr.url, &cr.project, &sens,
+			); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			cr.status = ""
+			cr.confidence = -1
+			cr.scope = "personal"
+			cr.kind = "artifact"
+			cr.sensitive = sens != 0
+			out[cr.chunkID] = cr
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
 // Search executes hybrid/bm25/vector retrieval over vault.db.
 // When the remote model server is offline in hybrid mode, it degrades seamlessly
 // to instant FTS5 BM25 with a warning (never blocking).
@@ -214,73 +377,29 @@ func (s *Searcher) Search(ctx context.Context, opts SearchOptions) (*SearchResul
 	}
 	timings["fresh_ms"] = round1(float64(time.Since(tFresh).Microseconds()) / 1000.0)
 
-	// Load candidate chunk metadata + vectors from read-only SQLite store.
-	rowsByID := make(map[string]chunkRow)
-	var entryRows []chunkRow
+	// Verify index non-emptiness cheaply without decoding vectors (vectors are only
+	// loaded when vector scoring actually executes).
+	var entryCount, artCount int
 	if wantEntry {
-		chunks, loadErr := store.LoadChunksWithVectors(ctx)
-		if loadErr != nil {
-			return nil, loadErr
+		entryCount, err = store.CountChunks(ctx)
+		if err != nil {
+			return nil, err
 		}
-		if len(chunks) == 0 && !wantArtifact {
+		if entryCount == 0 && !wantArtifact {
 			return nil, fmt.Errorf("%w（索引为空，运行 kg index rebuild）", ErrIndexMissing)
 		}
-		entryRows = make([]chunkRow, 0, len(chunks))
-		for _, c := range chunks {
-			cr := chunkRow{
-				chunkID:    c.ChunkID,
-				entryID:    c.EntryID,
-				path:       c.Path,
-				title:      c.Title,
-				heading:    c.Heading,
-				typ:        c.Type,
-				domain:     c.Domain,
-				status:     c.Status,
-				confidence: c.Confidence,
-				scope:      c.Scope,
-				sourceDate: c.SourceDate,
-				boardDir:   c.BoardDir,
-				body:       c.Body,
-				kind:       "entry",
-				vector:     c.Vector,
-			}
-			rowsByID[cr.chunkID] = cr
-			entryRows = append(entryRows, cr)
+	}
+	if wantArtifact {
+		artCount, err = store.CountArtifacts(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if artCount == 0 && !wantEntry {
+			return nil, fmt.Errorf("%w（索引里还没有工件）", ErrIndexMissing)
 		}
 	}
 
-	var artRows []chunkRow
-	if wantArtifact {
-		arts, loadErr := store.LoadArtifactsWithVectors(ctx)
-		if loadErr != nil {
-			return nil, loadErr
-		}
-		if len(arts) == 0 && !wantEntry {
-			return nil, fmt.Errorf("%w（索引里还没有工件）", ErrIndexMissing)
-		}
-		artRows = make([]chunkRow, 0, len(arts))
-		for _, a := range arts {
-			cr := chunkRow{
-				chunkID:    a.ChunkID,
-				entryID:    a.EntryID,
-				path:       a.Path,
-				title:      a.Title,
-				heading:    a.Heading,
-				typ:        a.Type,
-				status:     "",
-				confidence: -1,
-				scope:      "personal",
-				body:       a.Body,
-				kind:       "artifact",
-				url:        a.URL,
-				project:    a.Project,
-				sensitive:  a.Sensitive,
-				vector:     a.Vector,
-			}
-			rowsByID[cr.chunkID] = cr
-			artRows = append(artRows, cr)
-		}
-	}
+	rowsByID := make(map[string]chunkRow)
 
 	spec := compileFilter(opts)
 	pool := DefaultPool
@@ -288,17 +407,18 @@ func (s *Searcher) Search(ctx context.Context, opts SearchOptions) (*SearchResul
 		pool = topK
 	}
 
+	var listOrder []string
 	lists := make(map[string][]string)
 	bestChunk := make(map[string]string)
 	sims := make(map[string]float64)
 
-	// 1. BM25 list (SQLite FTS5).
+	// 1. BM25 list (SQLite FTS5) — loads only non-vector metadata for matched hit IDs.
 	if mode == "hybrid" || mode == "bm25" {
 		tBM := time.Now()
 		toks := core.Tokenize(opts.Query)
 		var scored []rankedChunk
 		if len(toks) > 0 {
-			if wantEntry {
+			if wantEntry && entryCount > 0 {
 				cf := vault.ChunkFilter{
 					BoardDirs:       opts.Dirs,
 					Scope:           strings.ToLower(strings.TrimSpace(opts.Scope)),
@@ -313,7 +433,18 @@ func (s *Searcher) Search(ctx context.Context, opts SearchOptions) (*SearchResul
 					fetchN = 150
 				}
 				bmHits, bmErr := store.BM25Chunks(ctx, toks, fetchN, cf)
-				if bmErr == nil {
+				if bmErr == nil && len(bmHits) > 0 {
+					hitIDs := make([]string, len(bmHits))
+					for i, h := range bmHits {
+						hitIDs[i] = h.ChunkID
+					}
+					loaded, loadErr := loadChunkRowsByIDs(ctx, store, hitIDs)
+					if loadErr != nil {
+						return nil, loadErr
+					}
+					for cid, cr := range loaded {
+						rowsByID[cid] = cr
+					}
 					for _, h := range bmHits {
 						if r, ok := rowsByID[h.ChunkID]; ok && matchRow(r, spec, deletedPaths) {
 							scored = append(scored, rankedChunk{chunkID: h.ChunkID, score: h.Score})
@@ -321,9 +452,20 @@ func (s *Searcher) Search(ctx context.Context, opts SearchOptions) (*SearchResul
 					}
 				}
 			}
-			if wantArtifact && len(artRows) > 0 && artifactAllowed(spec) {
+			if wantArtifact && artCount > 0 && artifactAllowed(spec) {
 				bmHits, bmErr := store.BM25Artifacts(ctx, toks, pool)
-				if bmErr == nil {
+				if bmErr == nil && len(bmHits) > 0 {
+					hitIDs := make([]string, len(bmHits))
+					for i, h := range bmHits {
+						hitIDs[i] = h.ChunkID
+					}
+					loaded, loadErr := loadArtifactRowsByIDs(ctx, store, hitIDs)
+					if loadErr != nil {
+						return nil, loadErr
+					}
+					for cid, cr := range loaded {
+						rowsByID[cid] = cr
+					}
 					for _, h := range bmHits {
 						if r, ok := rowsByID[h.ChunkID]; ok && matchRow(r, spec, deletedPaths) {
 							scored = append(scored, rankedChunk{chunkID: h.ChunkID, score: h.Score})
@@ -339,6 +481,7 @@ func (s *Searcher) Search(ctx context.Context, opts SearchOptions) (*SearchResul
 			scored = scored[:pool]
 		}
 		order, top := collapseChunks(scored, rowsByID)
+		listOrder = append(listOrder, "bm25")
 		lists["bm25"] = order
 		for eid, cid := range top {
 			if _, exists := bestChunk[eid]; !exists {
@@ -349,6 +492,7 @@ func (s *Searcher) Search(ctx context.Context, opts SearchOptions) (*SearchResul
 	}
 
 	// 2. Vector list (remote `/embed` -> exact float32 cosine similarity).
+	// Vector BLOBs are loaded lazily only after a query embedding succeeds.
 	if mode == "hybrid" || mode == "vector" {
 		tVec := time.Now()
 		var qVec []float32
@@ -368,11 +512,71 @@ func (s *Searcher) Search(ctx context.Context, opts SearchOptions) (*SearchResul
 			// Graceful fallback in hybrid mode: rely on instant FTS5 BM25.
 			warnings = append(warnings, "模型服务不可用，已降级为 FTS5 BM25 检索")
 		} else if len(qVec) > 0 {
+			var entryRows []chunkRow
+			if wantEntry && entryCount > 0 {
+				chunks, loadErr := store.LoadChunksWithVectors(ctx)
+				if loadErr != nil {
+					return nil, loadErr
+				}
+				entryRows = make([]chunkRow, 0, len(chunks))
+				for _, c := range chunks {
+					cr := chunkRow{
+						chunkID:    c.ChunkID,
+						entryID:    c.EntryID,
+						path:       c.Path,
+						title:      c.Title,
+						heading:    c.Heading,
+						typ:        c.Type,
+						domain:     c.Domain,
+						status:     c.Status,
+						confidence: c.Confidence,
+						scope:      c.Scope,
+						sourceDate: c.SourceDate,
+						boardDir:   c.BoardDir,
+						body:       c.Body,
+						kind:       "entry",
+						vector:     c.Vector,
+					}
+					rowsByID[cr.chunkID] = cr
+					entryRows = append(entryRows, cr)
+				}
+			}
+
+			var artRows []chunkRow
+			if wantArtifact && artCount > 0 && artifactAllowed(spec) {
+				arts, loadErr := store.LoadArtifactsWithVectors(ctx)
+				if loadErr != nil {
+					return nil, loadErr
+				}
+				artRows = make([]chunkRow, 0, len(arts))
+				for _, a := range arts {
+					cr := chunkRow{
+						chunkID:    a.ChunkID,
+						entryID:    a.EntryID,
+						path:       a.Path,
+						title:      a.Title,
+						heading:    a.Heading,
+						typ:        a.Type,
+						status:     "",
+						confidence: -1,
+						scope:      "personal",
+						body:       a.Body,
+						kind:       "artifact",
+						url:        a.URL,
+						project:    a.Project,
+						sensitive:  a.Sensitive,
+						vector:     a.Vector,
+					}
+					rowsByID[cr.chunkID] = cr
+					artRows = append(artRows, cr)
+				}
+			}
+
 			var scored []rankedChunk
-			if wantEntry {
+			if len(entryRows) > 0 {
 				scored = append(scored, scoreVectorRows(entryRows, qVec, pool, spec, deletedPaths)...)
 			}
-			if wantArtifact && len(artRows) > 0 && artifactAllowed(spec) {
+			if len(artRows) > 0 {
 				artLimit := ArtifactVectorPool
 				if pool > artLimit {
 					artLimit = pool
@@ -393,6 +597,7 @@ func (s *Searcher) Search(ctx context.Context, opts SearchOptions) (*SearchResul
 				}
 			}
 			order, top := collapseChunks(scored, rowsByID)
+			listOrder = append(listOrder, "vector")
 			lists["vector"] = order
 			for eid, cid := range top {
 				if _, exists := bestChunk[eid]; !exists {
@@ -403,37 +608,8 @@ func (s *Searcher) Search(ctx context.Context, opts SearchOptions) (*SearchResul
 		timings["vector_ms"] = round1(float64(time.Since(tVec).Microseconds()) / 1000.0)
 	}
 
-	// 3. RRF fusion across active ranked lists.
-	type entryScore struct {
-		entryID string
-		score   float64
-	}
-	var fused []entryScore
-	if len(lists) > 1 {
-		scoreMap := make(map[string]float64)
-		for _, ranked := range lists {
-			for idx, eid := range ranked {
-				scoreMap[eid] += 1.0 / float64(RRFK+idx+1)
-			}
-		}
-		fused = make([]entryScore, 0, len(scoreMap))
-		for eid, sc := range scoreMap {
-			fused = append(fused, entryScore{entryID: eid, score: sc})
-		}
-		sort.SliceStable(fused, func(i, j int) bool {
-			if fused[i].score != fused[j].score {
-				return fused[i].score > fused[j].score
-			}
-			return fused[i].entryID < fused[j].entryID
-		})
-	} else {
-		for _, ranked := range lists {
-			fused = make([]entryScore, 0, len(ranked))
-			for idx, eid := range ranked {
-				fused = append(fused, entryScore{entryID: eid, score: 1.0 / float64(RRFK+idx+1)})
-			}
-		}
-	}
+	// 3. RRF fusion across active ranked lists (BM25-first insertion order on exact ties).
+	fused := fuseRRF(listOrder, lists)
 
 	// 4. Validate modified on-disk files before rerank/return.
 	effectiveRows := make(map[string]chunkRow, len(fused))
