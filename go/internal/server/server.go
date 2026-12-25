@@ -88,10 +88,7 @@ func New(opts Options) (*Server, error) {
 		opts.Port = 8765
 	}
 
-	staticDir := opts.StaticDir
-	if staticDir == "" {
-		staticDir = filepath.Join(paths.VaultRoot, "agents", "static")
-	}
+	staticDir := resolveStaticDir(paths.VaultRoot, opts.StaticDir)
 	assetsDir := opts.AssetsDir
 	if assetsDir == "" {
 		assetsDir = filepath.Join(paths.VaultRoot, "Assets")
@@ -310,6 +307,7 @@ func (s *Server) Handler() http.Handler {
 	s.registerPlaneRoutes(apiMux)
 	s.registerMemoryRoutes(apiMux)
 	s.registerHubRoutes(apiMux)
+	s.registerEvalRoutes(apiMux)
 	s.registerLegacyRoutes(apiMux)
 
 	// Catch-all for unknown `/api/*` returns clean 404 JSON.
@@ -379,7 +377,6 @@ var legacyPrefixes = []string{
 	"/api/integrate",
 	"/api/distill",
 	"/api/export",
-	"/api/eval",
 }
 
 func (s *Server) registerLegacyRoutes(mux *http.ServeMux) {
@@ -482,6 +479,26 @@ func (s *Server) handleStaticFrontend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeDetailError(w, http.StatusNotFound, "index.html 不存在")
+}
+
+// resolveStaticDir picks the built frontend static directory:
+//  1. explicit --static-dir override if non-empty
+//  2. <vault>/web/dist if it exists (preferred Pure-Go + Vite layout)
+//  3. <vault>/agents/static fallback during zero-downtime transition
+//  4. <vault>/web/dist default when neither exists yet
+func resolveStaticDir(vaultRoot, explicit string) string {
+	if s := strings.TrimSpace(explicit); s != "" {
+		return s
+	}
+	webDist := filepath.Join(vaultRoot, "web", "dist")
+	if fi, err := os.Stat(webDist); err == nil && fi.IsDir() {
+		return webDist
+	}
+	legacyStatic := filepath.Join(vaultRoot, "agents", "static")
+	if fi, err := os.Stat(legacyStatic); err == nil && fi.IsDir() {
+		return legacyStatic
+	}
+	return webDist
 }
 
 func isWithinDir(target, root string) bool {

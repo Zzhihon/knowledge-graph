@@ -163,3 +163,40 @@ func TestMCPNeverImportsServer(t *testing.T) {
 		}
 	}
 }
+
+func TestUtilityPackagesIndependentOfServerAndMCP(t *testing.T) {
+	files := scanGoImports(t, goRootDir(t))
+	checkedPkgs := map[string]bool{
+		"internal/lint": false,
+		"internal/ops":  false,
+		"internal/eval": false,
+	}
+	for _, f := range files {
+		matchedPkg := ""
+		for pkg := range checkedPkgs {
+			if f.pkgDir == pkg || strings.HasPrefix(f.pkgDir, pkg+"/") {
+				matchedPkg = pkg
+				checkedPkgs[pkg] = true
+				break
+			}
+		}
+		if matchedPkg == "" {
+			continue
+		}
+		for _, imp := range f.imports {
+			if !strings.HasPrefix(imp, modulePrefix) {
+				continue
+			}
+			internalTarget := strings.TrimPrefix(imp, modulePrefix)
+			if internalTarget == "internal/server" || strings.HasPrefix(internalTarget, "internal/server/") ||
+				internalTarget == "internal/mcp" || strings.HasPrefix(internalTarget, "internal/mcp/") {
+				t.Errorf("layer violation: %s (%s) must not import %q", f.relPath, matchedPkg, internalTarget)
+			}
+		}
+	}
+	for pkg, found := range checkedPkgs {
+		if !found {
+			t.Errorf("expected %s source files to be checked by archtest", pkg)
+		}
+	}
+}

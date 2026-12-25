@@ -1,0 +1,15 @@
+[project]
+name = "kg-ml-sidecar"
+version = "1.0.0"
+description = "Standalone FastAPI/uvicorn embedding & reranker sidecar for Knowledge Graph (mac-air:8790)"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.30.0",
+    "sentence-transformers>=3.0.0",
+    "numpy>=1.26.0",
+    "pydantic>=2.7.0",
+]
+
+[tool.uv]
+package = false

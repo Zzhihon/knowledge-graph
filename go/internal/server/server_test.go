@@ -489,3 +489,139 @@ func TestLegacyUpstreamProxyAnd501(t *testing.T) {
 		t.Fatalf("expected proxied 200 response, got %d %s", recOK.Code, recOK.Body.String())
 	}
 }
+
+func TestStaticDirPrefersWebDistWithAgentsStaticFallback(t *testing.T) {
+	vault := t.TempDir()
+
+	// 1. Neither exists -> defaults to <vault>/web/dist
+	wantDist := filepath.Join(vault, "web", "dist")
+	if got := resolveStaticDir(vault, ""); got != wantDist {
+		t.Fatalf("resolveStaticDir empty vault = %q, want %q", got, wantDist)
+	}
+
+	// 2. Only agents/static exists -> falls back to agents/static
+	legacyDir := filepath.Join(vault, "agents", "static")
+	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyDir, "index.html"), []byte("LEGACY-SPA"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveStaticDir(vault, ""); got != legacyDir {
+		t.Fatalf("resolveStaticDir fallback = %q, want %q", got, legacyDir)
+	}
+
+	// 3. Once web/dist exists, it strictly takes precedence over agents/static
+	if err := os.MkdirAll(wantDist, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wantDist, "index.html"), []byte("WEB-DIST-SPA"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveStaticDir(vault, ""); got != wantDist {
+		t.Fatalf("resolveStaticDir with web/dist = %q, want %q", got, wantDist)
+	}
+
+	srv, err := New(Options{VaultRoot: vault})
+	if err != nil {
+		t.Fatalf("New server: %v", err)
+	}
+	defer srv.Close()
+	rec := doReq(srv.Handler(), http.MethodGet, "/", nil, "127.0.0.1:8765", "127.0.0.1:54321", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "WEB-DIST-SPA") {
+		t.Fatalf("expected WEB-DIST-SPA from web/dist, got %d %q", rec.Code, rec.Body.String())
+	}
+
+	// 4. Explicit --static-dir overrides both.
+	if got := resolveStaticDir(vault, "/custom/static"); got != "/custom/static" {
+		t.Fatalf("resolveStaticDir explicit = %q, want /custom/static", got)
+	}
+}
+
+func TestNativeEvalRoutesAndMemoryDreamRun(t *testing.T) {
+	srv, vaultDir, cleanup := buildServerFixture(t, "")
+	defer cleanup()
+	h := srv.Handler()
+
+	const (
+		host   = "127.0.0.1:8765"
+		origin = "http://127.0.0.1:8765"
+		peer   = "127.0.0.1:54321"
+	)
+	jsonHeaders := map[string]string{"Origin": origin, "Content-Type": "application/json"}
+
+	// 1. Missing draft -> 404 JSON
+	recMissing := doReq(h, http.MethodGet, "/api/eval/draft", nil, host, peer, nil)
+	if recMissing.Code != http.StatusNotFound {
+		t.Fatalf("GET /api/eval/draft without file expected 404, got %d %s", recMissing.Code, recMissing.Body.String())
+	}
+
+	// 2. POST /api/eval/draft requires same-origin guard
+	recGuard := doReq(h, http.MethodPost, "/api/eval/draft", strings.NewReader(`{"items":[]}`), host, peer, map[string]string{"Content-Type": "application/json"})
+	if recGuard.Code != http.StatusForbidden {
+		t.Fatalf("POST /api/eval/draft without Origin expected 403, got %d", recGuard.Code)
+	}
+
+	// 3. Save draft and read it back with resolved vault entry metadata
+	payload := `{"items":[
+		{"n":0,"q":"SQLite WAL 原理","source":"claude:1","project":"demo","expected":["ke-20261201-wal"],"candidates":["ke-20261202-pool"],"state":"ok","none":true},
+		{"n":1,"q":"跳过这题","source":"claude:2","project":"demo","expected":[],"candidates":[],"state":"skip"},
+		{"n":2,"q":"知识库没有答案","source":"claude:3","project":"demo","expected":[],"candidates":[],"state":"ok","none":true}
+	]}`
+	recSave := doReq(h, http.MethodPost, "/api/eval/draft", strings.NewReader(payload), host, peer, jsonHeaders)
+	if recSave.Code != http.StatusOK || !strings.Contains(recSave.Body.String(), `"saved":3`) {
+		t.Fatalf("POST /api/eval/draft failed: %d %s", recSave.Code, recSave.Body.String())
+	}
+
+	recGet := doReq(h, http.MethodGet, "/api/eval/draft", nil, host, peer, nil)
+	if recGet.Code != http.StatusOK {
+		t.Fatalf("GET /api/eval/draft failed: %d %s", recGet.Code, recGet.Body.String())
+	}
+	var draftResp struct {
+		Items   []map[string]any             `json:"items"`
+		Entries map[string]map[string]string `json:"entries"`
+	}
+	if err := json.Unmarshal(recGet.Body.Bytes(), &draftResp); err != nil {
+		t.Fatalf("unmarshal draft response: %v", err)
+	}
+	if len(draftResp.Items) != 3 {
+		t.Fatalf("expected 3 items, got %d", len(draftResp.Items))
+	}
+	if draftResp.Items[0]["none"] != false {
+		t.Fatalf("item with expected entries must normalize none=false, got %v", draftResp.Items[0]["none"])
+	}
+	if draftResp.Entries["ke-20261201-wal"]["title"] != "SQLite WAL 架构" {
+		t.Fatalf("expected resolved entry metadata, got %+v", draftResp.Entries)
+	}
+
+	// 4. Publish writes retrieval.jsonl excluding state=skip
+	recPub := doReq(h, http.MethodPost, "/api/eval/publish", strings.NewReader(payload), host, peer, jsonHeaders)
+	if recPub.Code != http.StatusOK {
+		t.Fatalf("POST /api/eval/publish failed: %d %s", recPub.Code, recPub.Body.String())
+	}
+	var pubResp struct {
+		Saved     int `json:"saved"`
+		Published int `json:"published"`
+		Labelled  int `json:"labelled"`
+	}
+	if err := json.Unmarshal(recPub.Body.Bytes(), &pubResp); err != nil {
+		t.Fatalf("unmarshal publish response: %v", err)
+	}
+	if pubResp.Saved != 3 || pubResp.Published != 2 || pubResp.Labelled != 1 {
+		t.Fatalf("unexpected publish counts: %+v", pubResp)
+	}
+	jsonlRaw, err := os.ReadFile(filepath.Join(vaultDir, ".kg", "eval", "retrieval.jsonl"))
+	if err != nil {
+		t.Fatalf("read retrieval.jsonl: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(jsonlRaw)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 lines in retrieval.jsonl, got %d: %s", len(lines), string(jsonlRaw))
+	}
+
+	// 5. Native POST /api/memory/dream/run executes Go Dreaming (dry-run) without legacy proxy
+	recDream := doReq(h, http.MethodPost, "/api/memory/dream/run", strings.NewReader(`{"apply":false}`), host, peer, jsonHeaders)
+	if recDream.Code != http.StatusOK || !strings.Contains(recDream.Body.String(), `"ok":true`) || !strings.Contains(recDream.Body.String(), `"dry_run":true`) {
+		t.Fatalf("POST /api/memory/dream/run failed: %d %s", recDream.Code, recDream.Body.String())
+	}
+}
