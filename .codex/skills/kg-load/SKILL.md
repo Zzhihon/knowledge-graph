@@ -25,10 +25,10 @@ When the `kg` MCP server is connected (`kg mcp serve`, tools named `kg.*` / `mcp
 
 ## Fallback (MCP not available)
 
-If the `kg` tools are not listed, or a call fails because the server is not running, use the CLI with the repository's Python (`.venv/bin/python` in the main checkout):
+If the `kg` tools are not listed, or a call fails because the server is not running, use the Go CLI (`./bin/kg-go` in the main checkout):
 
 ```bash
-python integrations/omx/kg_skill.py load "<topic>" --top-k 5
+./bin/kg-go query "<topic>" --top-k 5 --json
 ```
 
 Then use the returned summary, not the full raw notes, unless you need to drill deeper. If results are weak, retry once with narrower keywords or a `--domain`.

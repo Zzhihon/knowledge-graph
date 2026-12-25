@@ -2,7 +2,7 @@
   "mcpServers": {
     "kg": {
       "type": "stdio",
-      "command": "/path/to/knowledge-graph/.venv/bin/kg",
+      "command": "/path/to/knowledge-graph/bin/kg-go",
       "args": ["mcp", "serve"]
     }
   }

@@ -1,11 +1,11 @@
 # Knowledge Graph Vault
 
 ## Project Context
-Personal knowledge graph vault (Obsidian). Vault root: `<repo>/`.
+Personal knowledge graph vault (Obsidian) powered by a Pure-Go single binary (`./bin/kg-go`, `CGO_ENABLED=0`), a React 19 Web UI (`web/dist/`), and an isolated remote ML sidecar (`ml-sidecar/` on `mac-air:8790`). Vault root: `<repo>/`.
 
 ## Algorithm Study Hook
 
-A `UserPromptSubmit` hook (`.claude/hooks/kg-algo-auto-load.sh`) auto-detects algorithm study intent. When it fires, you will receive a `<user-prompt-submit-hook>` tag with instructions. **Follow those instructions exactly** — read the specified pattern template, scan the listed problems, and present the structured briefing.
+A `UserPromptSubmit` hook (`.claude/hooks/kg-algo-auto-load.sh`) auto-detects algorithm study intent and queries `./bin/kg-go query`. When it fires, you will receive a `<user-prompt-submit-hook>` tag with instructions. **Follow those instructions exactly** — read the specified pattern template, scan the listed problems, and present the structured briefing.
 
 ### Hook Output Scenarios
 
@@ -25,34 +25,34 @@ A `UserPromptSubmit` hook (`.claude/hooks/kg-algo-auto-load.sh`) auto-detects al
    - Normal operation, no special handling
 
 ## Vault Structure
-```
-00-Index/         — MOC files (algorithm.md, golang.md, etc.)
+```text
+00-Index/         — MOC files & Daily briefs
 01-Principles/    — Core principles and theory
-02-Patterns/      — Algorithm pattern templates (10 active)
-03-Debug/         — Debugging records
+02-Patterns/      — Design & algorithm pattern templates
+03-Debug/         — Debugging & incident retro records
 04-Architecture/  — Architecture decisions
 05-Research/      — Research explorations
 06-Team/          — Team knowledge
-07-Projects/      — Project tracking
-08-Problems/      — Algorithm problems (63 entries)
+07-Projects/      — Project tracking pages
+08-Problems/      — Algorithm problems
+09-Interview/     — Technical series & interview notes
+10-Experience/    — Workflow, engineering, and ops lessons
+11-Experiments/   — Experiment notes & ideas
 Templates/        — Entry templates
 ```
 
-## Available Algorithm Patterns (10)
-- Sliding Window (滑动窗口) — 5 problems
-- Two Pointers (双指针) — 5 problems
-- Binary Search (二分查找) — 5 problems
-- Binary Tree Traversal (二叉树遍历) — 5 problems
-- DFS (深度优先搜索) — 5 problems
-- BFS (广度优先搜索) — 5 problems
-- Hash Map (哈希表) — 6 problems
-- Greedy (贪心) — 5 problems
-- Monotonic Stack (单调栈) — 5 problems
-- Trie (前缀树) — 5 problems
+## Key CLI Commands (`./bin/kg-go`)
+- `./bin/kg-go query "<topic>" --top-k 5 --json` — Local hybrid search (SQLite FTS5 + vector)
+- `./bin/kg-go ask "<question>" --no-fallback` — Vault-grounded RAG Q&A
+- `./bin/kg-go sync` — Incrementally sync vault entries and `entry_links` into `.kg/index/vault.db`
+- `./bin/kg-go lint` — Validate frontmatter schema, links, duplicate IDs, and secret hygiene
+- `./bin/kg-go remind --dry-run` / `./bin/kg-go radar --dry-run` — Prioritized review reminder & weekly knowledge radar
+- `./bin/kg-go eval retrieval --mode all` — Offline retrieval quality benchmark against `.kg/eval/retrieval.jsonl`
+- `./bin/kg-go memory status` / `review` / `recall` — Atomic memory operations
+- `./bin/kg-go serve` — Local Web UI (`web/dist/`) and HTTP/SSE API on `127.0.0.1:8765`
+- `./bin/kg-go mcp serve` — Read-only MCP server via shared UDS daemon (`--profile memory` for opt-in memory write)
 
-## Key Commands
-- `/sc:kg` — Capture knowledge from conversation
-- `/sc:kg-quiz --domain algorithm` — Algorithm quiz
-- `/sc:kg-load <topic>` — Load topic context
-- `/sc:kg-export --format study-guide --domain algorithm` — Export study guide
-- `/sc:kg-review --domain algorithm` — Review knowledge health
+## Architecture & Build Rules
+- Core runtime requires **zero local Python**; do not reintroduce root `pyproject.toml`, `uv.lock`, or Python runtime hooks.
+- Build binary via `./scripts/build-go.sh`; build frontend via `cd web && npm run build` (outputs to `web/dist/`).
+- See `docs/architecture/GOVERNANCE.md` for layer boundaries, CI gates, and ADRs.

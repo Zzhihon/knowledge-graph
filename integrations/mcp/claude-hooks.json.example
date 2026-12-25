@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/path/to/knowledge-graph/.venv/bin/kg mcp brief --harness claude",
+            "command": "/path/to/knowledge-graph/bin/kg-go mcp brief --harness claude",
             "timeout": 10
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/path/to/knowledge-graph/.venv/bin/python /path/to/knowledge-graph/integrations/hooks/kg-prompt-hints.py",
+            "command": "/path/to/knowledge-graph/bin/kg-go prompt-hints",
             "timeout": 5
           }
         ]

@@ -1,8 +1,8 @@
 #!/bin/bash
 # kg-algo-auto-load.sh
-# UserPromptSubmit hook: detect algorithm study/review intent → semantic search → inject context
+# UserPromptSubmit hook: detect algorithm study/review intent → hybrid search → inject context
 #
-# Uses kg query (Weaviate hybrid search) for topic detection and entry retrieval.
+# Uses `bin/kg-go query` (SQLite FTS5 + vector hybrid search) for topic detection and entry retrieval.
 # Compatible with bash 3.x (macOS default).
 # Exit 0 + stdout = context injected into Claude's prompt.
 # Exit 0 + no stdout = silent pass-through.
@@ -31,41 +31,32 @@ if ! echo "$PROMPT" | grep -iqE '算法|algorithm|leetcode|lc-|力扣|滑动窗�
   exit 0
 fi
 
-# ── Phase 3: Semantic search via kg query (Weaviate) ───────────────────
+# ── Phase 3: Hybrid search via bin/kg-go query ───────────────────────
 VAULT="${CLAUDE_PROJECT_DIR:-.}"
 
-# Resolve the venv Python and kg CLI
-VENV_PYTHON="$VAULT/.venv/bin/python3"
 KG_CMD=""
-
-if [ -x "$VENV_PYTHON" ]; then
-  KG_CMD="$VENV_PYTHON -m agents.cli"
-elif [ -x "$VAULT/.venv/bin/kg" ]; then
-  KG_CMD="$VAULT/.venv/bin/kg"
+if [ -x "$VAULT/bin/kg-go" ]; then
+  KG_CMD="$VAULT/bin/kg-go"
+elif command -v kg-go >/dev/null 2>&1; then
+  KG_CMD="kg-go"
 elif command -v kg >/dev/null 2>&1; then
   KG_CMD="kg"
 fi
 
-# Weaviate embedded handles its own process lifecycle; no lock file needed
-
-PATTERN_RESULTS="[]"
-PROBLEM_RESULTS="[]"
+PATTERN_RESULTS='{"hits":[]}'
+PROBLEM_RESULTS='{"hits":[]}'
 
 if [ -n "$KG_CMD" ]; then
-  # Search for related patterns (run from vault root so agents/ resolves correctly)
   PATTERN_RESULTS=$(cd "$VAULT" 2>/dev/null && \
-    $KG_CMD query "$PROMPT" --domain algorithm --type pattern --top-k 3 --format json 2>/dev/null || echo "[]")
+    "$KG_CMD" query "$PROMPT" --domain algorithm --type pattern --top-k 3 --format json 2>/dev/null || echo '{"hits":[]}')
 
-  # Weaviate embedded: no inter-query lock needed
-
-  # Search for related problems
   PROBLEM_RESULTS=$(cd "$VAULT" 2>/dev/null && \
-    $KG_CMD query "$PROMPT" --domain algorithm --type problem --top-k 10 --format json 2>/dev/null || echo "[]")
+    "$KG_CMD" query "$PROMPT" --domain algorithm --type problem --top-k 10 --format json 2>/dev/null || echo '{"hits":[]}')
 fi
 
 # ── Phase 4: Build context output ────────────────────────────────────
-PATTERN_COUNT=$(echo "$PATTERN_RESULTS" | jq 'length' 2>/dev/null || echo "0")
-PROBLEM_COUNT=$(echo "$PROBLEM_RESULTS" | jq 'length' 2>/dev/null || echo "0")
+PATTERN_COUNT=$(echo "$PATTERN_RESULTS" | jq '(.hits // .) | length' 2>/dev/null || echo "0")
+PROBLEM_COUNT=$(echo "$PROBLEM_RESULTS" | jq '(.hits // .) | length' 2>/dev/null || echo "0")
 TOTAL_PROBLEMS=$(find "$VAULT/08-Problems" -name "*.md" 2>/dev/null | wc -l | tr -d ' ')
 
 # Ensure counts are numeric (default to 0)
@@ -75,28 +66,28 @@ case "$PROBLEM_COUNT" in ''|*[!0-9]*) PROBLEM_COUNT=0 ;; esac
 # Format pattern results for context
 PATTERN_LIST=""
 if [ "$PATTERN_COUNT" -gt 0 ]; then
-  PATTERN_LIST=$(echo "$PATTERN_RESULTS" | jq -r '.[] | "  - [\(.score)] \(.title) → \(.file_path)"' 2>/dev/null || true)
+  PATTERN_LIST=$(echo "$PATTERN_RESULTS" | jq -r '(.hits // .)[] | "  - [\(.score)] \(.title) → \(.file_path)"' 2>/dev/null || true)
 fi
 
 # Format problem results for context
 PROBLEM_LIST=""
 if [ "$PROBLEM_COUNT" -gt 0 ]; then
-  PROBLEM_LIST=$(echo "$PROBLEM_RESULTS" | jq -r '.[] | "  - [\(.score)] \(.title) (type=\(.type), id=\(.id)) → \(.file_path)"' 2>/dev/null || true)
+  PROBLEM_LIST=$(echo "$PROBLEM_RESULTS" | jq -r '(.hits // .)[] | "  - [\(.score)] \(.title) (type=\(.type), id=\(.id)) → \(.file_path)"' 2>/dev/null || true)
 fi
 
-# Determine if we got meaningful results from vector search
+# Determine if we got meaningful results from hybrid search
 HAS_SEMANTIC_RESULTS="false"
 if [ "$PATTERN_COUNT" -gt 0 ] || [ "$PROBLEM_COUNT" -gt 0 ]; then
   HAS_SEMANTIC_RESULTS="true"
 fi
 
 if [ "$HAS_SEMANTIC_RESULTS" = "true" ]; then
-  # ── Semantic search found relevant entries ──
+  # ── Hybrid search found relevant entries ──
   cat <<EOF
 <user-prompt-submit-hook>
-[Algorithm Study Auto-Trigger — Semantic Search Results]
+[Algorithm Study Auto-Trigger — Hybrid Search Results]
 
-User wants to ${INTENT} algorithms. Weaviate hybrid search found the following relevant entries:
+User wants to ${INTENT} algorithms. Local hybrid search found the following relevant entries:
 
 ## Related Patterns (top ${PATTERN_COUNT}):
 ${PATTERN_LIST:-  (none found)}
@@ -131,29 +122,29 @@ ${PROBLEM_LIST:-  (none found)}
 5. WAIT for user to choose: quiz / read pattern / pick specific problem
 
 Vault: $VAULT | Total problems: $TOTAL_PROBLEMS | Intent: $INTENT
-Search powered by: Weaviate hybrid search (BM25 + Gemini embedding)
+Search powered by: bin/kg-go hybrid search (SQLite FTS5 + vector)
 </user-prompt-submit-hook>
 EOF
 
 else
-  # ── Fallback: vector search unavailable or no results ──
+  # ── Fallback: hybrid search unavailable or no results ──
   cat <<EOF
 <user-prompt-submit-hook>
 [Algorithm Study Auto-Trigger — General]
 
-User wants to ${INTENT} algorithms but semantic search returned no results.
-(Vector index may need rebuilding: run \`kg sync\`)
+User wants to ${INTENT} algorithms but hybrid search returned no results.
+(Index may need syncing: run \`./bin/kg-go sync\`)
 
 Fallback instructions:
 1. Read the algorithm MOC: $VAULT/00-Index/algorithm.md
-2. Run semantic search manually: kg query "<user's topic>" --domain algorithm --top-k 10
+2. Run search manually: ./bin/kg-go query "<user's topic>" --domain algorithm --top-k 10
 3. Scan 08-Problems/ for overdue review_date entries (review_date <= today)
 4. Scan for low-confidence entries (confidence < 0.6)
 5. Present a structured briefing:
    - Available patterns with problem counts
-   - Overdue reviews → suggest /sc:kg-quiz --domain algorithm
+   - Overdue reviews → suggest targeted review
    - Low confidence entries → suggest targeted practice
-6. Ask user which pattern to focus on, or start a quiz
+6. Ask user which pattern to focus on
 
 Vault: $VAULT | Total problems: $TOTAL_PROBLEMS | Intent: $INTENT
 </user-prompt-submit-hook>

@@ -15,17 +15,17 @@ Use this skill to turn a stable conclusion into a **proposal-only** knowledge dr
 ## Workflow
 1. Distill the conclusion into a short subject.
 2. Add 1-5 lines of supporting notes.
-3. Run:
+3. Check for existing or overlapping entries using `search_knowledge(query="<subject>", limit=5)` via MCP (or fall back to the Go CLI):
 
 ```bash
-python integrations/omx/kg_skill.py capture "<subject>" --notes "<notes>" --top-k 5
+./bin/kg-go query "<subject>" --top-k 5 --json
 ```
 
-4. Review the proposal:
-   - suggested domain
-   - related entries
-   - draft structure
-5. Only if the proposal looks worthwhile, explicitly run the ingest/integrate path later.
+4. Present a proposal-only draft containing:
+   - suggested domain and entry type (`principle` / `pattern` / `debug` / `architecture` / `experience` / `experiment`)
+   - related existing entry IDs
+   - concise draft outline following `docs/knowledge-schema.md`
+5. Only if the user explicitly approves, write the Markdown entry (or propose an atomic memory via the opt-in `kg-memory` MCP / `./bin/kg-go memory propose`).
 
 ## Guardrails
 - This skill is **proposal-only**.

@@ -3,7 +3,7 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "/path/to/knowledge-graph/.venv/bin/kg mcp brief --harness agy",
+        "command": "/path/to/knowledge-graph/bin/kg-go mcp brief --harness agy",
         "timeout": 10
       }
     ]

@@ -24,13 +24,13 @@ Answer only from what the tools return, and cite entry ids or paths. If a result
 
 ## Fallback (MCP not available)
 
-If the `kg` tools are not listed, or a call fails because the server is not running, ask through the CLI with the repository's Python (`.venv/bin/python` in the main checkout):
+If the `kg` tools are not listed, or a call fails because the server is not running, ask through the Go CLI (`./bin/kg-go` in the main checkout):
 
 ```bash
-python integrations/omx/kg_skill.py ask "<question>" --top-k 5
+./bin/kg-go ask "<question>" --top-k 5 --no-fallback
 ```
 
-Use the answer plus the emitted source list. For project progress without MCP, read the project page in `07-Projects/` and `GET /api/plane/projects` when `kg serve` is running.
+Use the answer plus the emitted source list. For project progress without MCP, read the project page in `07-Projects/` and `GET /api/plane/projects` when `./bin/kg-go serve` is running.
 
 ## Guardrails
 - This skill is **read-only**.

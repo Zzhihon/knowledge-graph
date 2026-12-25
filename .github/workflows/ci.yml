@@ -11,45 +11,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  python:
-    name: Python (pytest + ruff + architecture gates)
+  go:
+    name: Go Core (CGO_ENABLED=0 build + vet + test)
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: go
+    env:
+      CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@v4
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-go@v5
         with:
-          python-version: "3.12"
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
 
-      - name: Install dependencies (dev, no heavy local ML models)
-        run: uv sync --frozen --extra dev
+      - name: Build
+        run: go build ./...
 
-      - name: Architecture, security & contract gates
-        run: |
-          uv run pytest -v \
-            tests/test_architecture.py \
-            tests/test_api_security.py \
-            tests/test_plane_coalescing.py \
-            tests/test_vault_sqlite_graph.py \
-            tests/test_skill_proposals_contract.py
+      - name: Vet
+        run: go vet ./...
 
-      - name: Full Python test suite
-        run: uv run pytest -q
-
-      - name: Ruff lint on core & tests
-        run: |
-          uv run ruff check \
-            kg/core \
-            kg/vault \
-            kg/plane/queries.py \
-            kg/plane/store.py \
-            agents/local_guard.py \
-            agents/api.py \
-            tests/test_architecture.py \
-            tests/test_api_security.py \
-            tests/test_plane_coalescing.py \
-            tests/test_vault_sqlite_graph.py \
-            tests/test_skill_proposals_contract.py
+      - name: Test
+        run: go test -count=1 ./...
 
   web:
     name: Web (typecheck + arch-check + test + build)
@@ -79,30 +64,17 @@ jobs:
         run: npm test
 
       - name: Production build
-        run: npm run build
+        run: |
+          npm run build
+          test -f dist/index.html
 
-  go:
-    name: Go Core (CGO_ENABLED=0 build + vet + test)
-    if: hashFiles('go/go.mod') != ''
+  sidecar-and-scripts:
+    name: ML Sidecar & Shell Scripts
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: go
-    env:
-      CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go/go.mod
-          cache-dependency-path: go/go.sum
-
-      - name: Build
-        run: go build ./...
-
-      - name: Vet
-        run: go vet ./...
-
-      - name: Test
-        run: go test -v ./...
+      - name: Syntax check ml-sidecar and shell scripts
+        run: |
+          python3 -m py_compile ml-sidecar/server.py
+          bash -n scripts/build-go.sh scripts/cutover-go.sh .claude/hooks/kg-algo-auto-load.sh

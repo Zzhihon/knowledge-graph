@@ -1,7 +1,7 @@
 # Add to ~/.codex/config.toml (the integrator does this; the repo never edits it).
-# The first search loads the local embedding model (about 10 s), hence the longer timeout.
+# kg-go connects via the shared local UDS daemon (~10ms startup); timeouts allow remote rerank calls.
 [mcp_servers.kg]
-command = "/path/to/knowledge-graph/.venv/bin/kg"
+command = "/path/to/knowledge-graph/bin/kg-go"
 args = ["mcp", "serve"]
 startup_timeout_sec = 20
 tool_timeout_sec = 120

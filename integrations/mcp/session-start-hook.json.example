@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/path/to/knowledge-graph/.venv/bin/kg mcp brief --cwd \"$CLAUDE_PROJECT_DIR\"",
+            "command": "/path/to/knowledge-graph/bin/kg-go mcp brief --cwd \"$CLAUDE_PROJECT_DIR\"",
             "timeout": 10
           }
         ]

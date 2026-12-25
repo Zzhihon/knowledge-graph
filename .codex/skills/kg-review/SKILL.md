@@ -15,13 +15,13 @@ Use this skill to quickly inspect what the local knowledge graph already says ab
 
 ## Workflow
 1. Pick the review topic.
-2. Run:
+2. Call `search_knowledge(query="<topic>", limit=8)` via the `kg` MCP server, or fall back to the Go CLI:
 
 ```bash
-python integrations/omx/kg_skill.py review "<topic>" --top-k 8
+./bin/kg-go query "<topic>" --top-k 8 --json
 ```
 
-3. Read the grouped results (`principle`, `pattern`, `debug`, `architecture`, `research`).
+3. Read the matched entries grouped by type (`principle`, `pattern`, `debug`, `architecture`, `research`, `experience`).
 4. Reuse or cite prior conclusions instead of rediscovering them.
 
 ## Notes

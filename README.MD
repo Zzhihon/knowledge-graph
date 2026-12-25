@@ -1,238 +1,140 @@
-# Knowledge Graph CLI
+# Knowledge Graph
 
-个人知识图谱管理系统 -- 基于 Obsidian + 向量/图双引擎 + AI 辅助的结构化知识管理工具。
+本地优先的个人知识图谱、原子记忆系统与本地管控面 —— 基于 **Obsidian Vault (Markdown 唯一信源) + Pure-Go 单二进制核心 (`bin/kg-go`) + React 19 Web 面板 (`web/dist/`) + 独立 ML Sidecar (`ml-sidecar/`)** 构建。
 
-## 设计目标
+## 核心架构
 
-1. **Markdown 为唯一信源**: 所有知识以 Obsidian markdown + YAML frontmatter 存储，数据库索引可随时从源文件重建，不被任何存储引擎绑定
-2. **语义检索而非关键词匹配**: 通过向量嵌入实现自然语言查询，问"goroutine 为什么会泄漏"能找到相关的 GMP 调度、channel 阻塞等条目
-3. **图关系驱动知识关联**: 条目间的 references / prerequisites / supersedes 关系在图数据库中建模，支持 N 跳遍历和路径发现
-4. **AI 辅助提取而非手动录入**: 用 Claude API 从对话记录、技术文档中自动提取结构化知识条目，降低知识沉淀的摩擦
-5. **间隔重复对抗遗忘**: 内置 SM-2 变体的间隔重复引擎，根据置信度和复习周期主动推送待复习条目
-6. **与 Claude Code 深度集成**: 通过 slash commands 和 hooks 实现会话自动加载上下文、写入后自动发现链接
-
-## 功能
-
-### 核心命令
-
-| 命令 | 功能 | 示例 |
-|------|------|------|
-| `kg ingest <file>` | 从文档/对话中提取知识条目 | `kg ingest notes.md --dry-run` |
-| `kg query <question>` | 语义检索知识库 | `kg query "Raft 选举机制"` |
-| `kg sync` | 全量重建向量索引 + 图数据库 | `kg sync` |
-| `kg link` | 发现条目间潜在关联 | `kg link --top-n 10 --threshold 0.75` |
-| `kg graph <entry_id>` | 探索条目的图关系网络 | `kg graph ke-20260226-xxx --depth 3` |
-
-### 复习与评估
-
-| 命令 | 功能 | 示例 |
-|------|------|------|
-| `kg quiz` | 间隔重复复习 | `kg quiz --domain golang --count 5` |
-| `kg review` | 知识库健康检查（过期/低置信度/草稿） | `kg review --domain ai-agent --report` |
-| `kg radar` | 知识域强度雷达（覆盖/深度/新鲜/置信） | `kg radar --domain cloud-native` |
-
-### 导出与统计
-
-| 命令 | 功能 | 示例 |
-|------|------|------|
-| `kg export` | 导出为博客/学习指南/入职文档 | `kg export --format blog --domain golang` |
-| `kg history <id>` | 追踪条目 supersedes 演进链 | `kg history ke-20260226-xxx` |
-| `kg stats` | 知识库分布统计 | `kg stats` |
-| `kg init` | 初始化/验证目录结构 | `kg init` |
-
-### Claude Code 集成
-
-- `/sc:kg-load <topic>` -- 会话开始时自动加载相关知识上下文
-- `/sc:kg-ingest <file>` -- 在 Claude Code 中直接提取知识
-- `/sc:kg-quiz` -- 交互式间隔重复
-- `/sc:kg-review` -- 知识库健康审查
-- `/sc:kg-export` -- 导出格式化文档
-
-自动化 Hooks:
-- **UserPromptSubmit**: 每次会话首条消息自动搜索知识库，推送相关上下文
-- **PostToolUse**: 写入/编辑条目后自动运行链接发现
-
-## 技术选型
-
-### 存储层
-
-| 组件 | 选型 | 职责 |
-|------|------|------|
-| 知识源文件 | **Obsidian Vault** (Markdown + YAML frontmatter) | 唯一信源，人类可读可编辑 |
-| 向量数据库 | **Weaviate Embedded** (本地持久化) | 语义检索，余弦相似度匹配，支持元数据过滤 |
-| 图数据库 | **SurrealDB** (SurrealKV 本地存储) | 条目关系建模，BFS 路径查找，N 跳邻居遍历 |
-
-### AI 与嵌入
-
-| 组件 | 选型 | 说明 |
-|------|------|------|
-| 知识提取 | **Claude API** (claude-sonnet-4-20250514) | 从非结构化文本提取结构化知识条目 |
-| 文本嵌入 | **Gemini Embedding / sentence-transformers** | 可配置维度；可选在线高质量 embedding 或本地离线模型 |
-
-### 应用层
-
-| 组件 | 选型 | 说明 |
-|------|------|------|
-| CLI 框架 | **Click** | 声明式命令定义，参数校验，帮助文档生成 |
-| 终端输出 | **Rich** | 彩色表格、面板、进度条等结构化终端渲染 |
-| 配置管理 | **PyYAML** + frozen dataclass | 类型安全的 YAML 配置加载 |
-| Frontmatter 解析 | **python-frontmatter** | Markdown YAML 头部读写 |
-| 构建系统 | **Hatchling** | PEP 517 构建后端 |
-
-### 链接发现算法
-
-采用向量 + 图的混合评分策略：
-
-```
-final_score = vector_similarity * 0.6 + graph_proximity * 0.4
+```text
+┌────────────────────────────────────────────────────────────────────────────┐
+│                     本机 Mac（Pure Go + React SPA，零本地 Python）           │
+│                                                                            │
+│  Obsidian Vault (Markdown + YAML frontmatter — 唯一信源)                    │
+│        │                                                                   │
+│        ▼                                                                   │
+│  bin/kg-go（CGO_ENABLED=0 单二进制，4 个直接依赖，~47 MB）                    │
+│   ├── 检索与索引：gse 分词 + SQLite FTS5 + 向量 RRF 混合检索 (`vault.db`)     │
+│   ├── 原子记忆：三层 L0/L1/L2 + 信任边界隔离 + 队列 Worker + Dreaming       │
+│   ├── 本地管控面：5 并发采集器 + 规则引擎 + 事故自愈 + 简报 (`state.db`)     │
+│   ├── 双 Profile MCP：只读 `kg` + 受控 `kg-memory` + UDS 守护复用           │
+│   ├── Web HTTP/SSE 服务：`kg serve` + 全局 local_guard + `web/dist/` SPA   │
+│   └── 运维工具：`query` / `sync` / `lint` / `remind` / `radar` / `eval`    │
+│        │                                                                   │
+│        │ HTTP JSON (127.0.0.1:8790, 60s 熔断降级)                           │
+└────────┼───────────────────────────────────────────────────────────────────┘
+         ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│                远端推理节点 mac-air（独立隔离 `ml-sidecar/`）                │
+│  ml-sidecar/server.py (FastAPI + PyTorch MPS)                              │
+│  Qwen/Qwen3-Embedding-0.6B (/embed) + BAAI/bge-reranker-v2-m3 (/rerank)    │
+└────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- 向量相似度 (60%): Weaviate 向量相似度，捕捉语义相关性
-- 图邻近度 (40%): SurrealDB 2 跳可达性，捕捉结构关联
+## 技术栈
 
-### 间隔重复算法
-
-基于 SM-2 变体的优先级评分：
-
-```
-priority = (days_overdue * 2) + (age_days * 0.5) + ((1 - confidence) * 100)
-```
-
-复习后根据用户反馈调整置信度和下次复习间隔。
-
-### 知识域强度评分
-
-四维加权评分：
-
-```
-strength = coverage * 0.3 + depth * 0.3 + freshness * 0.2 + confidence * 0.2
-```
+| 层 | 选型 | 说明 |
+|---|---|---|
+| 知识源文件 | **Obsidian Vault** (`00-Index/` .. `11-Experiments/`) | Markdown + YAML frontmatter，人类可读、可随时重建索引 |
+| 核心引擎 & CLI | **Go (`go/`)**，`CGO_ENABLED=0` | 16 个包，仅 4 个直接依赖 (`cobra`, `modernc.org/sqlite`, `gse`, `yaml.v3`)，零 CGo |
+| 本地存储 | **SQLite WAL** (`vault.db`, `memory.db`, `state.db`, `chat.db`) | 生命周期隔离、RO/RW 分离连接池、原子替换 |
+| Web 面板 | **React 19 + TypeScript + Vite (`web/`)** | 构建至 `web/dist/`，路由级懒加载，由 `bin/kg-go serve` 托管 |
+| 向量 / 重排服务 | **独立 `ml-sidecar/`**（部署于 `mac-air:8790`） | 仅 218 行 FastAPI 胶水，与主仓零代码耦合，断连时自动降级纯 BM25 |
+| 自动沉淀 | **agent-autoloop Skills (`integrations/autoloop/skills/`)** | `kg-distill`（会话沉淀）、`kg-daily`（每日简报）、`kg-retro`（事故复盘） |
 
 ## 项目结构
 
-```
+```text
 .
-├── agents/                  # Python 核心包
-│   ├── cli.py              # Click CLI 入口 (12 个命令)
-│   ├── config.py           # YAML 配置加载器
-│   ├── embeddings.py       # sentence-transformers 嵌入封装
-│   ├── vector_store.py     # Weaviate 向量库封装
-│   ├── graph_store.py      # SurrealDB 图库封装
-│   ├── ingest.py           # Claude API 知识提取
-│   ├── query.py            # 语义检索引擎
-│   ├── link.py             # 混合链接发现
-│   ├── review.py           # 健康检查与差距分析
-│   ├── quiz.py             # 间隔重复引擎
-│   ├── radar.py            # 知识域强度评分
-│   ├── export_entries.py   # 文档导出 (博客/指南/入职)
-│   └── history.py          # 条目演进链追踪
-├── sc/                      # Claude Code slash commands
-│   ├── kg-ingest.md        # /sc:kg-ingest 命令定义
-│   ├── kg-load.md          # /sc:kg-load 命令定义
-│   ├── kg-export.md        # /sc:kg-export 命令定义
-│   ├── kg-quiz.md          # /sc:kg-quiz 命令定义
-│   └── kg-review.md        # /sc:kg-review 命令定义
-├── scripts/                 # 自动化脚本
-│   ├── session-kg-load.sh  # UserPromptSubmit hook: 会话自动上下文加载
-│   ├── review-reminder.py  # 每日复习提醒 (macOS 通知)
-│   └── weekly-radar.py     # 每周知识域强度报告
-├── config.yaml.example      # 项目配置模板 (知识域/条目类型/模型等)
-└── pyproject.toml           # Python 包定义与依赖
+├── go/                         # Pure-Go 单二进制核心（16 包，CGO_ENABLED=0）
+│   ├── cmd/kg/                 # Cobra CLI（serve/mcp/plane/memory/index/capture/brief/ask/query/sync/lint/remind/radar/eval）
+│   └── internal/
+│       ├── core/               # 零内部依赖叶层（配置、脱敏、向量、SQLite、Frontmatter、gse 分词）
+│       ├── store/              # SQLite WAL 存储层（vault / memory / plane）
+│       ├── retrieval/          # 混合检索、mac-air:8790 60s 熔断客户端、增量索引器
+│       ├── memory/             # 原子记忆服务、后台 Worker、Dreaming 归并与 Skill 草案
+│       ├── plane/              # 5 并发采集器、规则引擎、通知、周报、压缩
+│       ├── mcp/                # 双 Profile MCP（readonly / memory）、UDS 守护复用、SessionStart brief
+│       ├── capture/            # Claude / Codex / AGY / Orca AGY 会话扫描与日报资料收集
+│       ├── ask/                # Anthropic / OpenAI SSE RAG 问答
+│       ├── server/             # 本地 HTTP/SSE API + 全局 local_guard + web/dist 静态托管
+│       ├── lint/               # Vault Schema、链接与敏感词校验
+│       ├── ops/                # 复习提醒（remind）与周度知识雷达（radar）
+│       ├── eval/               # 离线检索评测（Hit@1 / Recall@5 / Recall@10 / MRR@10 / p50 / p95）
+│       └── archtest/           # 5 项 AST 架构边界强制门禁
+├── web/                        # React 19 + TS + Vite Web 控制台（产物输出至 web/dist/）
+│   ├── src/                    # 26 个活跃视图模块（管控面、知识库、专题阅读器、原子记忆、评测标注等）
+│   ├── scripts/arch-check.mjs  # 8 项前端架构门禁
+│   └── tests/                  # 21 项前端路由与行为单测
+├── ml-sidecar/                 # 独立隔离的模型推理服务（仅部署于 mac-air:8790）
+├── scripts/
+│   ├── build-go.sh             # CGO_ENABLED=0 构建 bin/kg-go
+│   └── cutover-go.sh           # 本机 MCP / Hooks / autoloop / LaunchAgents 切换与回滚工具
+├── integrations/
+│   ├── autoloop/skills/        # kg-distill / kg-daily / kg-retro 自动化技能
+│   └── mcp/                    # Claude / Codex / AGY MCP 与会话钩子配置示例
+├── docs/                       # 架构治理台账（GOVERNANCE.md）、知识规范与运维文档
+└── *.yaml.example / *.json.example  # 各项配置文件模板
 ```
 
-`kg init` 运行后会自动创建 Obsidian Vault 所需的知识目录：
+## 快速构建与验证
 
-```
-00-Index/        首页仪表盘 + 域 MOC 页
-01-Principles/   原理深究条目
-02-Patterns/     模式方案条目
-03-Debug/        排障记录条目
-04-Architecture/ 架构设计条目
-05-Research/     研究探索条目
-06-Team/         团队共享知识
-07-Projects/     项目跟踪笔记
-Templates/       Obsidian Templater 模板
-indexes/         数据库本地存储 (Weaviate + SurrealDB)
-```
-
-## 架构
-
-```
-┌─────────────────────────────────────────────────────┐
-│                  Obsidian Vault                      │
-│         Markdown + YAML frontmatter (唯一信源)        │
-└──────────────────────┬──────────────────────────────┘
-                       │
-                  kg sync (全量重建)
-                       │
-         ┌─────────────┼─────────────┐
-         ▼                           ▼
-┌─────────────────┐        ┌─────────────────┐
-│    Weaviate     │        │   SurrealDB     │
-│  向量嵌入 (可配置维度) │        │  图关系 (边+节点) │
-│  余弦相似度检索   │        │  BFS/N跳遍历     │
-└────────┬────────┘        └────────┬────────┘
-         │                          │
-         │    ┌─────────────────┐   │
-         └───►│   kg link       │◄──┘
-              │ vector*0.6      │
-              │ + graph*0.4     │
-              └─────────────────┘
-```
-
-## 快速开始
-
-### 环境要求
-
-- Python >= 3.11
-- `ANTHROPIC_API_KEY` 环境变量 (仅 `kg ingest` 需要)
-
-### 安装
+### 1. 构建 Go 二进制 (`bin/kg-go`)
 
 ```bash
-# 克隆项目后
-cd knowledge-graph
-python -m venv .venv
-source .venv/bin/activate
-pip install -e .
+./scripts/build-go.sh
+./bin/kg-go version --json
 ```
 
-### 初始化
+测试（16 个 Go 包，零 CGo）：
 
 ```bash
-# 验证/创建目录结构
-kg init
-
-# 构建向量索引 + 图数据库 (已有条目时)
-kg sync
+cd go && CGO_ENABLED=0 go build ./... && CGO_ENABLED=0 go vet ./... && CGO_ENABLED=0 go test -count=1 ./...
 ```
 
-### 日常使用
+### 2. 构建与校验 Web 前端 (`web/dist/`)
 
 ```bash
-# 从对话导出中提取知识
-kg ingest conversation.md --dry-run   # 先预览
-kg ingest conversation.md             # 确认后写入
-
-# 同步索引
-kg sync
-
-# 语义检索
-kg query "K8s Pod 调度策略"
-kg query "Redis 集群分片" --domain databases --top-k 10
-
-# 发现潜在链接
-kg link --threshold 0.7
-
-# 间隔重复复习
-kg quiz --domain golang --count 3
-
-# 查看知识域强度
-kg radar
-
-# 导出为博客
-kg export --format blog --domain cloud-native --output blog.md
+cd web && npm ci && npm run typecheck && npm run arch-check && npm test && npm run build
 ```
+
+### 3. 启动本地 Web 服务与 MCP
+
+```bash
+# 启动本地 Web UI + HTTP/SSE API（默认监听 127.0.0.1:8765，自动托管 web/dist/）
+./bin/kg-go serve
+
+# 启动只读 MCP（通过共享 UDS 守护多会话复用）
+./bin/kg-go mcp serve
+
+# 启动受控写入 MCP（独立 opt-in）
+./bin/kg-go mcp serve --profile memory
+```
+
+## 常用 CLI 命令
+
+| 命令 | 功能 | 示例 |
+|------|------|------|
+| `bin/kg-go query <q>` | 混合检索知识库（`bm25`/`vector`/`hybrid`/`hybrid-rerank`） | `./bin/kg-go query "Raft 选举机制" --top-k 5 --json` |
+| `bin/kg-go ask <q>` | 基于知识库的流式 RAG 问答 | `./bin/kg-go ask "SQLite WAL 为什么需要 checkpoint" --no-fallback` |
+| `bin/kg-go sync` | 增量同步 Markdown 条目与 `entry_links` 到 `vault.db` | `./bin/kg-go sync`（全量重建加 `--full`） |
+| `bin/kg-go index status` | 查看 `vault.db` 索引状态与待同步变更 | `./bin/kg-go index status` |
+| `bin/kg-go lint` | 校验 frontmatter 规范、断链、重复 ID 与敏感词 | `./bin/kg-go lint --json` |
+| `bin/kg-go remind` | 优先级排序的待复习提醒（支持 `--notify` 桌面通知） | `./bin/kg-go remind --dry-run --limit 10` |
+| `bin/kg-go radar` | 近 N 天活跃度、知识域强度、项目进展与管控面周报 | `./bin/kg-go radar --days 7 --dry-run` |
+| `bin/kg-go eval retrieval` | 运行 `.kg/eval/retrieval.jsonl` 离线检索评测 | `./bin/kg-go eval retrieval --mode all` |
+| `bin/kg-go memory <subcmd>` | 原子记忆管理（`status`/`add`/`propose`/`review`/`confirm`/`recall`/`worker`/`dream`） | `./bin/kg-go memory status` |
+| `bin/kg-go plane <subcmd>` | 本地管控面采集、规则评估、告警通知与数据库压缩 | `./bin/kg-go plane report --days 7` |
+| `bin/kg-go capture scan` | 扫描允许目录的 Agent 会话生成脱敏摘录批次 | `./bin/kg-go capture status` |
+| `bin/kg-go brief collect` | 汇总当日批次、项目、实验与管控面资料供日报生成 | `./bin/kg-go brief collect` |
+| `bin/kg-go mcp brief` | 生成会话启动时的预算化 L0 记忆与项目简报 | `./bin/kg-go mcp brief --harness claude` |
+| `bin/kg-go prompt-hints` | 极速本地 `UserPromptSubmit` 标题提示钩子 | `./bin/kg-go prompt-hints` |
+
+## 架构治理与 CI 门禁
+
+所有架构边界、ADR 演进记录（ADR-001 至 ADR-008）与零停机切换手册维护在 [`docs/architecture/GOVERNANCE.md`](docs/architecture/GOVERNANCE.md)。`.github/workflows/ci.yml` 强制执行三项门禁：
+
+1. **Go Core (`go`)**：`CGO_ENABLED=0 go build ./...` + `go vet ./...` + `go test -count=1 ./...`（含 5 项 AST 边界测试）。
+2. **Web (`web`)**：`typecheck` + `arch-check`（8 项架构规则）+ 21 项单测 + `vite build`（校验 `web/dist/index.html`）。
+3. **ML Sidecar & Shell Scripts (`sidecar-and-scripts`)**：`python3 -m py_compile ml-sidecar/server.py` + `bash -n` 校验构建/切流/钩子脚本。
 
 ## 许可
 
