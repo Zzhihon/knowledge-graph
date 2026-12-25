@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
-import { Rss, ChevronRight } from 'lucide-react'
+import { Clock, ChevronRight } from 'lucide-react'
 import { get } from '../api/client'
 import { formatRelativeDate } from '../lib/time'
 import type { RecentFeedItem } from '../types'
@@ -77,8 +77,8 @@ export default function RecentFeedCarousel({ onPreviewEntry, setActiveTab }: Pro
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Rss className="w-4 h-4 text-k-amber-ink" />
-            <h2 className="text-sm font-medium text-k-ink3">最近知识摄入</h2>
+            <Clock className="w-4 h-4 text-k-amber-ink" />
+            <h2 className="text-sm font-medium text-k-ink3">最近知识沉淀</h2>
           </div>
         </div>
         <div className="flex gap-4">
@@ -94,14 +94,14 @@ export default function RecentFeedCarousel({ onPreviewEntry, setActiveTab }: Pro
     return (
       <div className="space-y-3">
         <div className="flex items-center gap-2">
-          <Rss className="w-4 h-4 text-k-amber-ink" />
-          <h2 className="text-sm font-medium text-k-ink3">最近知识摄入</h2>
+          <Clock className="w-4 h-4 text-k-amber-ink" />
+          <h2 className="text-sm font-medium text-k-ink3">最近知识沉淀</h2>
         </div>
         <div className="border border-dashed border-k-line-strong rounded-xl p-8 text-center">
           {error ? (
-            <p className="text-k-hot text-sm">无法加载最近知识摄入：{error}</p>
+            <p className="text-k-hot text-sm">无法加载最近知识沉淀：{error}</p>
           ) : (
-            <p className="text-k-ink4 text-sm">暂无最近摄入，运行 <code className="text-xs bg-k-sunk px-1.5 py-0.5 rounded font-mono text-k-ink3">kg pull rss</code> 开始拉取</p>
+            <p className="text-k-ink4 text-sm">暂无最近沉淀的知识条目</p>
           )}
         </div>
       </div>
@@ -112,11 +112,11 @@ export default function RecentFeedCarousel({ onPreviewEntry, setActiveTab }: Pro
     <div className="space-y-3">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <Rss className="w-4 h-4 text-k-amber-ink" />
-          <h2 className="text-sm font-medium text-k-ink3">最近知识摄入</h2>
+          <Clock className="w-4 h-4 text-k-amber-ink" />
+          <h2 className="text-sm font-medium text-k-ink3">最近知识沉淀</h2>
         </div>
         <button
-          onClick={() => setActiveTab('rss')}
+          onClick={() => setActiveTab('library')}
           className="flex items-center gap-1 text-xs text-k-ink4 hover:text-k-ink2 transition-colors"
         >
           查看全部 <ChevronRight className="w-3 h-3" />

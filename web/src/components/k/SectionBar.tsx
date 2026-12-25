@@ -1,5 +1,5 @@
 // Unified top bar for every kg-web view: section sub-tabs on the left, open-incident badge on the right.
-// Global actions (sync / ingest / integrate / export) live in the sidebar footer to keep reading areas clean.
+// Global sync action lives in the sidebar footer to keep reading areas clean.
 import type { ReactNode } from 'react'
 import { childrenOf, moduleOf, sectionOf } from '../../lib/modules'
 

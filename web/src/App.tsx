@@ -10,13 +10,9 @@ import { usePoll } from './hooks/usePoll'
 import { ReaderContext, fetchOverview, type LibraryOverview } from './lib/library'
 import { useTheme } from './lib/theme'
 import SearchOverlay from './components/SearchOverlay'
-import { useRSSPull } from './hooks/useRSSPull'
-import { useInterviewGenerate } from './hooks/useInterviewGenerate'
-import { useCourseProcess } from './hooks/useCourseProcess'
-import { useIntegrate } from './hooks/useIntegrate'
 import { get, post, del } from './api/client'
 import { Menu, Search } from 'lucide-react'
-import type { SyncResult, ConversationListItem, ExamPaper, EntryDetail, DomainOverview } from './types'
+import type { SyncResult, ConversationListItem, EntryDetail, DomainOverview } from './types'
 
 // Route-level & overlay code splitting keeps heavy views (d3, markdown, editors) out of initial boot.
 const DailyView = lazy(() => import('./views/DailyView'))
@@ -24,22 +20,13 @@ const LibraryView = lazy(() => import('./views/LibraryView'))
 const SeriesView = lazy(() => import('./views/SeriesView'))
 const DashboardView = lazy(() => import('./views/DashboardView'))
 const AskView = lazy(() => import('./views/AskView'))
-const QuizView = lazy(() => import('./views/QuizView'))
 const HealthView = lazy(() => import('./views/HealthView'))
 const GraphView = lazy(() => import('./views/GraphView'))
-const ProblemBankView = lazy(() => import('./views/ProblemBankView'))
-const ExamView = lazy(() => import('./views/ExamView'))
-const RSSView = lazy(() => import('./views/RSSView'))
 const NetworkGraphView = lazy(() => import('./views/NetworkGraphView'))
 const TopicExplorerView = lazy(() => import('./views/TopicExplorerView'))
 const DomainDetailView = lazy(() => import('./views/DomainDetailView'))
-const InterviewView = lazy(() => import('./views/InterviewView'))
-const CourseKnowledgeView = lazy(() => import('./views/CourseKnowledgeView'))
 
 const ReaderSheet = lazy(() => import('./components/k/ReaderSheet'))
-const ExportModal = lazy(() => import('./components/ExportModal'))
-const IngestModal = lazy(() => import('./components/IngestModal'))
-const IntegrationPanel = lazy(() => import('./components/IntegrationPanel'))
 
 const viewFallback = <Empty>加载中…</Empty>
 
@@ -114,8 +101,6 @@ export default function App() {
     updateRoute({ doc: path })
   }, [updateRoute])
 
-  const [isExportOpen, setIsExportOpen] = useState(false)
-  const [isIngestOpen, setIsIngestOpen] = useState(false)
   const [isSearchOpen, setIsSearchOpen] = useState(false)
   const [isSyncing, setIsSyncing] = useState(false)
   const [isMenuOpen, setIsMenuOpen] = useState(false)
@@ -130,14 +115,6 @@ export default function App() {
 
   const [conversations, setConversations] = useState<ConversationListItem[]>([])
   const [currentConversationId, setCurrentConversationId] = useState<string | null>(null)
-  const [examData, setExamData] = useState<ExamPaper | null>(null)
-
-  // Persistent App-level workflow states (survive tab switches)
-  const [rssPullState, rssPullActions] = useRSSPull()
-  const [interviewGenState, interviewGenActions] = useInterviewGenerate()
-  const [courseProcessState, courseProcessActions] = useCourseProcess()
-  const [integrateState, integrateActions] = useIntegrate()
-  const [isIntegratePanelOpen, setIsIntegratePanelOpen] = useState(false)
 
   const refreshOverview = useCallback(() => {
     // Best-effort background warmup; individual views fetch their own primary data and show errors.
@@ -153,17 +130,11 @@ export default function App() {
     }
   }, [])
 
-  // Fetch vault overview once on boot (and refresh explicitly on sync/ingest/integrate), never per tab switch.
+  // Fetch vault overview once on boot (and refresh explicitly on sync), never per tab switch.
   useEffect(() => {
     refreshOverview()
     refreshConversations()
   }, [refreshOverview, refreshConversations])
-
-  useEffect(() => {
-    if (integrateState.phase === 'complete') {
-      refreshOverview()
-    }
-  }, [integrateState.phase, refreshOverview])
 
   // Open an entry in the unified ReaderSheet from an entry id (O(1) via overview index, fallback to /entries/:id).
   const openEntryById = useCallback((entryId: string) => {
@@ -256,10 +227,6 @@ export default function App() {
     onDeleteConversation: handleDeleteConversation,
     isSyncing,
     onSync: handleSync,
-    onOpenIngest: () => setIsIngestOpen(true),
-    onOpenIntegrate: () => setIsIntegratePanelOpen(true),
-    onOpenExport: () => setIsExportOpen(true),
-    integrateActive: integrateState.phase !== 'idle',
     collapsed: sidebarCollapsed,
     onToggleCollapse: toggleSidebarCollapsed,
   }
@@ -283,37 +250,8 @@ export default function App() {
           onPreviewEntry={openEntryById}
         />
       )
-      case 'quiz': return <QuizView onPreviewEntry={openEntryById} />
-      case 'problems': return (
-        <ProblemBankView
-          onPreviewEntry={openEntryById}
-          onStartExam={(exam) => { setExamData(exam); navigate('exam') }}
-          setActiveTab={navigate}
-        />
-      )
-      case 'exam': return (
-        <ExamView
-          examData={examData}
-          onPreviewEntry={openEntryById}
-          setActiveTab={navigate}
-        />
-      )
       case 'health': return <HealthView onPreviewEntry={openEntryById} />
       case 'graph': return <GraphView onPreviewEntry={openEntryById} />
-      case 'interview': return (
-        <InterviewView
-          onPreviewEntry={openEntryById}
-          genState={interviewGenState}
-          genActions={interviewGenActions}
-        />
-      )
-      case 'course': return (
-        <CourseKnowledgeView
-          onPreviewEntry={openEntryById}
-          processState={courseProcessState}
-          processActions={courseProcessActions}
-        />
-      )
       case 'topics': return route.domain ? (
         <DomainDetailView
           domainKey={route.domain}
@@ -329,7 +267,6 @@ export default function App() {
           }}
         />
       )
-      case 'rss': return <RSSView pullState={rssPullState} pullActions={rssPullActions} />
       default: return null
     }
   }
@@ -409,10 +346,10 @@ export default function App() {
               >
                 <span className="font-semibold text-k-ok">✓ 同步完成</span>
                 <span className="text-k-ink3">
-                  新增 <b className="k-num text-k-ok">{syncResult.new}</b>
-                  {' · '}更新 <b className="k-num text-k-amber-ink">{syncResult.changed}</b>
-                  {' · '}删除 <b className="k-num text-k-hot">{syncResult.deleted}</b>
-                  {' · '}向量 <b className="k-num text-k-accent">{syncResult.vector_upserted}</b>
+                  新增 <b className="k-num text-k-ok">{syncResult.added ?? syncResult.new ?? 0}</b>
+                  {' · '}更新 <b className="k-num text-k-amber-ink">{syncResult.updated ?? syncResult.changed ?? 0}</b>
+                  {' · '}删除 <b className="k-num text-k-hot">{syncResult.deleted ?? 0}</b>
+                  {' · '}分块 <b className="k-num text-k-accent">{syncResult.chunks ?? syncResult.vector_upserted ?? 0}</b>
                 </span>
                 <button onClick={() => setSyncResult(null)} className="ml-auto text-k-ink4 hover:text-k-ink">关闭</button>
               </div>
@@ -433,26 +370,6 @@ export default function App() {
         )}
 
         <Suspense fallback={null}>
-          {isExportOpen && <ExportModal onClose={() => setIsExportOpen(false)} />}
-          {isIngestOpen && (
-            <IngestModal
-              onClose={() => setIsIngestOpen(false)}
-              onIngestComplete={(entryIds) => {
-                refreshOverview()
-                if (entryIds.length > 0) {
-                  integrateActions.start(entryIds)
-                  setIsIntegratePanelOpen(true)
-                }
-              }}
-            />
-          )}
-          {(isIntegratePanelOpen || integrateState.phase !== 'idle') && (
-            <IntegrationPanel
-              state={integrateState}
-              actions={integrateActions}
-              onClose={() => setIsIntegratePanelOpen(false)}
-            />
-          )}
           {readerPath && (
             <ReaderSheet
               path={readerPath}

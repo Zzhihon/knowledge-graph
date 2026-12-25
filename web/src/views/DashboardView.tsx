@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { BookOpen, Brain, Code2, Search, Play } from 'lucide-react'
+import { BookOpen, Brain, Code2, Search, AlertTriangle } from 'lucide-react'
 import RecentFeedCarousel from '../components/RecentFeedCarousel'
 import { chipVars } from '../components/k/Chip'
 import { Problem, Section, btn, btnPrimary } from '../components/k/HubBits'
@@ -82,16 +82,16 @@ export default function DashboardView({ setActiveTab, onPreviewEntry }: Props) {
     <div className="mx-auto w-full max-w-[1180px] pb-16">
       {/* Header */}
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-2">
-        <h1 className="text-[28px] font-[650] tracking-[0.01em] text-k-ink">学习概览</h1>
-        <span className="text-[15px] text-k-ink3">知识库统计、SM-2 复习进度与置信度分布</span>
+        <h1 className="text-[28px] font-[650] tracking-[0.01em] text-k-ink">统计概览</h1>
+        <span className="text-[15px] text-k-ink3">知识库统计、三层架构分布与复习进度</span>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <button onClick={() => setActiveTab('ask')} className={btn}>
             <Search className="h-3.5 w-3.5" />
             探索与问答
           </button>
-          <button onClick={() => setActiveTab('quiz')} className={btnPrimary}>
-            <Play className="h-3.5 w-3.5" />
-            开始间隔测验
+          <button onClick={() => setActiveTab('health')} className={btnPrimary}>
+            <AlertTriangle className="h-3.5 w-3.5" />
+            知识体检
           </button>
         </div>
       </div>
@@ -225,11 +225,11 @@ export default function DashboardView({ setActiveTab, onPreviewEntry }: Props) {
 
             <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-k-line-soft pt-4">
               <span className="k-mono rounded-mark bg-k-sunk px-2 py-0.5 text-[12px] text-k-ink4">
-                kg quiz -i
+                kg remind
               </span>
-              <button onClick={() => setActiveTab('quiz')} className={btnPrimary}>
-                <Play className="h-3.5 w-3.5" />
-                开始间隔测验
+              <button onClick={() => setActiveTab('health')} className={btnPrimary}>
+                <AlertTriangle className="h-3.5 w-3.5" />
+                查看知识体检
               </button>
             </div>
           </div>

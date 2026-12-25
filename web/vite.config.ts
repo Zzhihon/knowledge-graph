@@ -10,7 +10,7 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: '../agents/static',
+    outDir: 'dist',
     emptyOutDir: true,
   },
 })
