@@ -9,7 +9,15 @@ import {
 } from '../src/lib/router.ts'
 
 const resolveStub = (raw) => {
-  const valid = new Set(['overview', 'artifacts', 'topics', 'series', 'library', 'rules'])
+  const valid = new Set([
+    'overview', 'ask', 'inprogress',
+    'library', 'daily', 'projects', 'lab', 'series',
+    'memory', 'eval',
+    'network', 'topics', 'graph', 'health', 'dashboard',
+    'services', 'egress', 'incidents', 'artifacts',
+    'hub', 'rules',
+  ])
+  if (raw === 'study') return 'dashboard'
   return valid.has(raw) ? raw : 'overview'
 }
 
@@ -88,4 +96,20 @@ test('resolveNavigationTarget updates open param even when already on #artifacts
   assert.equal(toDomain.domain, 'kubernetes')
   assert.equal(toDomain.open, null)
   assert.equal(formatHash(toDomain), '#topics&domain=kubernetes')
+})
+
+test('pruned legacy 501 routes fall back to overview while study alias and kept routes stay valid', () => {
+  for (const pruned of ['#quiz', '#problems', '#exam', '#interview', '#course', '#rss']) {
+    const parsed = parseHash(pruned, resolveStub)
+    assert.equal(parsed.tab, 'overview', `expected ${pruned} to fall back to overview`)
+  }
+
+  const prunedWithRead = parseHash('#interview&read=09-Interview%2Fai-gateway%2F01.md', resolveStub)
+  assert.equal(prunedWithRead.tab, 'overview')
+  assert.equal(prunedWithRead.read, '09-Interview/ai-gateway/01.md')
+
+  assert.equal(parseHash('#study', resolveStub).tab, 'dashboard')
+  for (const active of ['dashboard', 'graph', 'health', 'memory', 'eval', 'series']) {
+    assert.equal(parseHash(`#${active}`, resolveStub).tab, active)
+  }
 })

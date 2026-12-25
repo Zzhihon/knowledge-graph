@@ -1,11 +1,11 @@
-// Single source of truth for kg-web navigation: 4 groups, 10 top-level sections, and 27 leaf routes.
+// Single source of truth for kg-web navigation: 3 groups, 9 top-level sections, and 21 leaf routes.
 // Leaf `module.id` values remain the URL hash & `onNavigate()` keys so every bookmark, deep link
 // (`#artifacts&open=...`, `#library&read=...`), and in-app jump stays 100% backward-compatible.
 import { lazy, type ComponentType } from 'react'
 import {
-  Zap, List, LayoutGrid, FlaskConical, Search, Share2, Boxes, GitMerge, LayoutDashboard, AlertTriangle, Rss,
-  Play, Library, Briefcase, GraduationCap, Inbox, Workflow, ClipboardCheck, Home, Server, Globe, Package,
-  Siren, FolderKanban, FileText, Brain, Compass, ShieldCheck, BookOpen,
+  Zap, List, LayoutGrid, FlaskConical, Search, Share2, Boxes, GitMerge, LayoutDashboard, AlertTriangle,
+  Inbox, Workflow, ClipboardCheck, Home, Server, Globe, Package,
+  Siren, FolderKanban, Brain, Compass, ShieldCheck, BookOpen,
 } from 'lucide-react'
 import OverviewView from '../views/OverviewView'
 import type { RouteState } from './router'
@@ -20,11 +20,8 @@ const InProgressView = lazy(() => import('../views/InProgressView'))
 const ArtifactsView = lazy(() => import('../views/ArtifactsView'))
 const IncidentsView = lazy(() => import('../views/IncidentsView'))
 
-export const GROUPS = ['工作台', '知识', '管控', '学习'] as const
+export const GROUPS = ['工作台', '知识', '管控'] as const
 export type Group = (typeof GROUPS)[number]
-
-/** Groups collapsed by default in the sidebar (auto-expanded when an inner page is active). */
-export const COLLAPSIBLE_GROUPS: ReadonlySet<Group> = new Set<Group>(['学习'])
 
 /** What a registered view may receive. Keep it this small so modules plug in without App changes. */
 export interface ModuleViewProps {
@@ -46,7 +43,7 @@ export interface Module {
   label: string
   /** Shorter label shown on SectionBar sub-tabs when distinct from `label`. */
   tabLabel?: string
-  /** For hidden sub-pages (e.g. `exam`), which sibling sub-tab stays highlighted. */
+  /** For hidden sub-pages, which sibling sub-tab stays highlighted. */
   under?: string
   /** Optional legacy hash aliases resolving to this module. */
   aliases?: string[]
@@ -73,8 +70,6 @@ export const SECTIONS: Section[] = [
 
   { id: 'ops', group: '管控', label: '管控面', icon: Server },
   { id: 'automation', group: '管控', label: '自动化', icon: Workflow },
-
-  { id: 'study', group: '学习', label: '学习', icon: GraduationCap },
 ]
 
 export const MODULES: Module[] = [
@@ -109,9 +104,11 @@ export const MODULES: Module[] = [
   { id: 'topics', section: 'explore', label: '主题总览', tabLabel: '主题', icon: Boxes,
     blurb: '按技术域浏览核心知识与结构' },
   { id: 'graph', section: 'explore', label: '图谱演进', tabLabel: '演进', icon: GitMerge,
-    blurb: '链接建议、演进 diff、跨域洞察与反链' },
+    blurb: '反向链接、Git 演进 diff 与替代演化链' },
   { id: 'health', section: 'explore', label: '知识体检', tabLabel: '知识体检', icon: AlertTriangle,
     blurb: '扫描过时、薄弱与未验证草稿条目' },
+  { id: 'dashboard', section: 'explore', label: '统计概览', tabLabel: '统计概览', aliases: ['study'], icon: LayoutDashboard,
+    blurb: '知识库统计、三层架构分布与复习进度' },
 
   // 管控
   { id: 'services', section: 'ops', label: '本地服务', tabLabel: '服务', icon: Server, issue: 3, view: ServicesView,
@@ -127,21 +124,6 @@ export const MODULES: Module[] = [
     blurb: '待处理卡片、花费和处理过的卡片' },
   { id: 'rules', section: 'automation', label: '规则与运行', tabLabel: '规则与运行', icon: Workflow, issue: 8, view: RulesRunsView,
     blurb: '定时和事件规则与运行记录' },
-  { id: 'rss', section: 'automation', label: 'RSS 摄取', tabLabel: 'RSS 摄取', icon: Rss,
-    blurb: '订阅源拉取与知识入库' },
-
-  // 学习（默认折叠）
-  { id: 'dashboard', section: 'study', label: '学习概览', tabLabel: '学习概览', icon: LayoutDashboard,
-    blurb: '知识库统计、待复习计数与 SM-2 置信度分布' },
-  { id: 'quiz', section: 'study', label: '间隔测验', tabLabel: '测验', icon: Play,
-    blurb: '基于 SM-2 间隔重复的知识自测' },
-  { id: 'problems', section: 'study', label: '算法题库', tabLabel: '算法题', icon: Library,
-    blurb: '算法题解管理与组卷练习' },
-  { id: 'interview', section: 'study', label: '面试题库', tabLabel: '面试题', icon: Briefcase,
-    blurb: '高频面试题与专题模拟生成' },
-  { id: 'course', section: 'study', label: '课程知识', tabLabel: '课程', icon: GraduationCap,
-    blurb: '课程资料提炼与结构化整理' },
-  { id: 'exam', section: 'study', label: '模拟面试', icon: FileText, hidden: true, under: 'problems' },
 ]
 
 export const DEFAULT_MODULE = 'overview'

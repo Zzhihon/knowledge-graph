@@ -11,8 +11,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const WEB_ROOT = path.resolve(__dirname, '..')
 const SRC_DIR = path.join(WEB_ROOT, 'src')
 const VIEWS_DIR = path.join(SRC_DIR, 'views')
+const COMPONENTS_DIR = path.join(SRC_DIR, 'components')
+const HOOKS_DIR = path.join(SRC_DIR, 'hooks')
 const API_DIR = path.join(SRC_DIR, 'api')
 const MARKDOWN_CANONICAL = path.join(SRC_DIR, 'components', 'k', 'Markdown.tsx')
+const VITE_CONFIG_FILE = path.join(WEB_ROOT, 'vite.config.ts')
 
 const MAX_VIEW_LINES = 750
 const SOURCE_EXTS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'])
@@ -227,6 +230,7 @@ const allSrcFiles = walkFiles(SRC_DIR)
 //     parent view (views/<Feature>View.tsx) or siblings in views/<feature>/*.
 // ---------------------------------------------------------------------------
 const referencedSubModules = new Set()
+const referencedSupportFiles = new Set()
 
 for (const filePath of allSrcFiles) {
   const isInsideViews = filePath.startsWith(VIEWS_DIR + path.sep)
@@ -235,7 +239,14 @@ for (const filePath of allSrcFiles) {
 
   for (const { specifier, line } of extractImports(content)) {
     const resolved = resolveRelativeImport(filePath, specifier)
-    if (!resolved || !resolved.startsWith(VIEWS_DIR + path.sep)) continue
+    if (!resolved) continue
+    if (
+      resolved !== filePath &&
+      (resolved.startsWith(COMPONENTS_DIR + path.sep) || resolved.startsWith(HOOKS_DIR + path.sep))
+    ) {
+      referencedSupportFiles.add(resolved)
+    }
+    if (!resolved.startsWith(VIEWS_DIR + path.sep)) continue
     const targetInfo = viewFeatureOwner(resolved)
 
     if (!targetInfo.isTopLevel) {
@@ -334,6 +345,48 @@ for (const viewFile of viewFiles) {
   if (lineCount > MAX_VIEW_LINES) {
     violations.push(
       `${rel(viewFile)}:1: view file has ${lineCount} lines (max ${MAX_VIEW_LINES}; decompose into src/views/<feature>/ sub-modules)`,
+    )
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rule 6: Zero references to pruned 501 / Python-only API routes in web/src/
+// ---------------------------------------------------------------------------
+const DEAD_API_ROUTE_RE =
+  /['"`](?:\/api)?\/(?:quiz|exam|interview|rss|courses?|problems|ingest|integrate|distill|export|graph\/links|graph\/cross-domain)(?:[/?'"`$])/g
+
+for (const filePath of allSrcFiles) {
+  const cleaned = stripCommentsPreserveLines(fs.readFileSync(filePath, 'utf8'))
+  DEAD_API_ROUTE_RE.lastIndex = 0
+  let m
+  while ((m = DEAD_API_ROUTE_RE.exec(cleaned)) !== null) {
+    const line = cleaned.slice(0, m.index).split('\n').length
+    violations.push(
+      `${rel(filePath)}:${line}: dead legacy Python API route ${m[0]} is forbidden (Go server returns 501/404)`,
+    )
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rule 7: Zero orphan files in web/src/components/ and web/src/hooks/
+// ---------------------------------------------------------------------------
+for (const supportFile of [...walkFiles(COMPONENTS_DIR), ...walkFiles(HOOKS_DIR)]) {
+  if (!referencedSupportFiles.has(supportFile)) {
+    violations.push(
+      `${rel(supportFile)}:1: orphan component/hook — not imported by any file in src/`,
+    )
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rule 8: Vite build output must stay decoupled from legacy agents/static
+// ---------------------------------------------------------------------------
+if (fs.existsSync(VITE_CONFIG_FILE)) {
+  const viteCleaned = stripCommentsPreserveLines(fs.readFileSync(VITE_CONFIG_FILE, 'utf8'))
+  const outDirMatch = viteCleaned.match(/\boutDir\s*:\s*['"]([^'"]+)['"]/)
+  if (outDirMatch && (outDirMatch[1].includes('agents/static') || outDirMatch[1].startsWith('..'))) {
+    violations.push(
+      `${rel(VITE_CONFIG_FILE)}:1: build.outDir "${outDirMatch[1]}" must stay inside web/ (use "dist")`,
     )
   }
 }

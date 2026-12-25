@@ -229,7 +229,3 @@ export function put<T>(path: string, body?: unknown, opts?: Omit<RequestOptions,
 export function del<T>(path: string, opts?: Omit<RequestOptions, 'method'>): Promise<T> {
   return requestJson<T>(path, { ...opts, method: 'DELETE' })
 }
-
-export function postForm<T>(path: string, formData: FormData, opts?: Omit<RequestOptions, 'method' | 'body'>): Promise<T> {
-  return requestJson<T>(path, { ...opts, method: 'POST', body: formData })
-}
